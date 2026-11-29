@@ -25,7 +25,7 @@ FontPicker::Backend For(const QStringList &sourceKinds)
 		return file.isEmpty() ? QString() : gf::LoadForPreview(file);
 	};
 	b.previewFile = [](const QString &family) { return gf::Download(family, nullptr, 10); };
-	b.loadPreview = [](const QString &file) { return gf::LoadForPreview(file); };
+	b.loadPreview = [](const QString &, const QString &file) { return gf::LoadForPreview(file); };
 	b.ready = [installNeeded](const QString &family) {
 		return installNeeded ? gf::IsInstalled(family) : !gf::CachedFile(family).isEmpty();
 	};
