@@ -323,16 +323,23 @@ void MixerStrip::buildHorizontal()
 	m_slider->setOrientation(Qt::Horizontal);
 	m_slider->setLayoutDirection(Qt::LeftToRight);
 
-	m_name->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-	m_category->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+	// The name keeps its width cap, so the stretch after it (not the level)
+	// takes the spare room: Active then sits as a small tag beside the level
+	// instead of floating mid-row, and it is only as tall as its text rather
+	// than the buttons' height.
+	m_name->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+	m_category->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+	m_volLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+	m_volLabel->setMinimumWidth(m_volLabel->fontMetrics().horizontalAdvance(QStringLiteral("-100.0 dB")));
 	m_volLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
 	topLayout->setContentsMargins(0, 0, 0, 0);
 	topLayout->setSpacing(0);
 	topLayout->addWidget(m_mute);
 	topLayout->addWidget(m_monitor);
-	topLayout->addWidget(m_name, 1);
-	topLayout->addWidget(m_category);
+	topLayout->addWidget(m_name);
+	topLayout->addStretch(1);
+	topLayout->addWidget(m_category, 0, Qt::AlignVCenter);
 	topLayout->addWidget(m_volLabel);
 
 	meterFrame->setObjectName("volMeterFrame");
