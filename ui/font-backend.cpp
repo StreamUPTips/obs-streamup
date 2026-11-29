@@ -24,7 +24,8 @@ FontPicker::Backend For(const QStringList &sourceKinds)
 		const QString file = gf::CachedFile(family);
 		return file.isEmpty() ? QString() : gf::LoadForPreview(file);
 	};
-	b.previewFace = [](const QString &family) { return gf::LoadForPreview(gf::Download(family, nullptr, 10)); };
+	b.previewFile = [](const QString &family) { return gf::Download(family, nullptr, 10); };
+	b.loadPreview = [](const QString &file) { return gf::LoadForPreview(file); };
 	b.ready = [installNeeded](const QString &family) {
 		return installNeeded ? gf::IsInstalled(family) : !gf::CachedFile(family).isEmpty();
 	};
@@ -32,10 +33,9 @@ FontPicker::Backend For(const QStringList &sourceKinds)
 		const QString file = gf::Download(family, error, 30);
 		if (file.isEmpty())
 			return QString();
-		if (!installNeeded) {
-			const QString face = gf::LoadForPreview(file);
-			return face.isEmpty() ? family : face;
-		}
+		if (!installNeeded)
+			return family; // ProText reads the cache by family name
+
 		const gf::InstallResult r = gf::InstallForUser(family, file);
 		if (!r.ok) {
 			if (error)
