@@ -225,8 +225,8 @@ target_sources(${PROJECT_NAME} PRIVATE
   ui/overlay-layout-page.cpp
   ui/my-products-window.hpp
   ui/my-products-window.cpp
-  ui/font-picker.hpp
-  ui/font-picker.cpp
+  ui/font-backend.hpp
+  ui/font-backend.cpp
   ui/dock/streamup-dock.hpp
   ui/dock/streamup-dock.cpp
   ui/scene-organiser/scene-organiser-dock.hpp
@@ -414,8 +414,8 @@ source_group("UI" FILES
   ui/overlay-layout-page.cpp
   ui/my-products-window.hpp
   ui/my-products-window.cpp
-  ui/font-picker.hpp
-  ui/font-picker.cpp)
+  ui/font-backend.hpp
+  ui/font-backend.cpp)
 
 source_group("UI\\Dock" FILES
   ui/dock/streamup-dock.hpp

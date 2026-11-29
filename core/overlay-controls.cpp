@@ -366,7 +366,7 @@ bool ParseManifest(const QJsonObject &m, Overlay &o, QString *error)
 			ids.insert(c.id);
 			g.controls.append(c);
 			// A font control on a text source's font object ("font.face") gets
-			// Bold and Size beside it. They write the same object's flags and
+			// Size, Bold and Italic, set in the font picker. They write the same object's flags and
 			// size, and save, reset and go into presets like any control.
 			if (c.type == ControlType::Font && cv.toObject().value("style").toBool(true)) {
 				QList<Binding> faceLinks;
@@ -383,6 +383,9 @@ bool ParseManifest(const QJsonObject &m, Overlay &o, QString *error)
 					bold.defaultValue = false;
 					bold.value = false;
 					bold.inlineWith = c.id;
+					Control italic = bold;
+					italic.id = c.id + QStringLiteral("_italic");
+					italic.label = QStringLiteral("Italic");
 					Control size;
 					size.id = c.id + QStringLiteral("_size");
 					size.label = QStringLiteral("Size");
@@ -402,12 +405,14 @@ bool ParseManifest(const QJsonObject &m, Overlay &o, QString *error)
 						fb.key = parent + QStringLiteral(".flags");
 						fb.bit = 1;
 						bold.bindings.append(fb);
+						fb.bit = 2;
+						italic.bindings.append(fb);
 						Binding sb = b;
 						sb.key = parent + QStringLiteral(".size");
 						sb.integer = true;
 						size.bindings.append(sb);
 					}
-					for (Control *extra : {&bold, &size}) {
+					for (Control *extra : {&size, &bold, &italic}) {
 						if (ids.contains(extra->id))
 							continue;
 						ids.insert(extra->id);

@@ -1,13 +1,13 @@
 # StreamUP v3.0.1
 
 ## New Features
-- **Bold And Size For Fonts** Products with a font in Adjust now have a Bold button and a size box right next to the font, and both go into your presets.
+- **A Proper Font Picker** Choosing a font in Adjust opens the same picker as ProText: every installed font and the whole Google Fonts library drawn in its own face, a style filter, and size, bold and italic in the same window. The font field shows your choice, and it all goes into your presets.
 
 ## Improvements
 - **Presets Are The Whole Look** Picking a preset now sets everything. Anything the preset doesn't include goes back to the product's own default, so switching from your preset to Ocean also puts the product's logo, text and font back, and switching back brings yours.
 
 ## Bug Fixes
-- **Slimmer Horizontal Mixer** The StreamUP Mixer in horizontal layout was chunky under the StreamUP theme. Each row is now one slim line: name and level on top, the slider and meter under it, mute and monitor side by side.
+- **Slimmer Horizontal Mixer** The StreamUP Mixer in horizontal layout was chunky under the StreamUP theme. Each channel is now two slim lines: mute, monitor, name and level on top, the slider and meter under it.
 - **Mixer Layout Tweak Only Tidies Upright Mixers** Its centring was spreading out horizontal mixers too. It now leaves them alone and only tightens the gaps.
 - **Icon Picker Tabs** The OBS, Common and Custom tabs in the toolbar's icon picker were clipped and overlapping. They are now a clear switcher, and a custom icon opens on the Custom tab.
 - **Mixer Layout Preview** The Off and On picture in Tools and tweaks now shows what the tweak really does.

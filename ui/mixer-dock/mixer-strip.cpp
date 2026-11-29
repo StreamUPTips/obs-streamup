@@ -302,6 +302,10 @@ void MixerStrip::buildVertical()
 
 void MixerStrip::buildHorizontal()
 {
+	// Two slim lines: mute, monitor, the name, Active and the level on top,
+	// then the slider over the meter across the full width. OBS's own
+	// horizontal layout stacks the buttons beside the meter, which sets each
+	// channel's height and made the mixer chunky (Andi, 29 Nov 2026).
 	auto *layout = new QBoxLayout(QBoxLayout::TopToBottom);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
@@ -309,13 +313,9 @@ void MixerStrip::buildHorizontal()
 	setMaximumWidth(QWIDGETSIZE_MAX);
 	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
-	auto *textLayout = new QHBoxLayout;
-	auto *controlLayout = new QHBoxLayout;
+	auto *topLayout = new QHBoxLayout;
 	auto *meterFrame = new QFrame;
 	auto *meterLayout = new QVBoxLayout;
-	// Mute and monitor side by side, not stacked: stacked they set each
-	// row's height and the horizontal mixer comes out chunky.
-	auto *buttonLayout = new QHBoxLayout;
 
 	m_meter->setVertical(false);
 	m_meter->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
@@ -325,42 +325,25 @@ void MixerStrip::buildHorizontal()
 
 	m_name->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 	m_category->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-	m_volLabel->setAlignment(Qt::AlignRight);
+	m_volLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-	auto *textSubLayout = new QHBoxLayout;
-	textSubLayout->setContentsMargins(0, 0, 0, 0);
-	textLayout->setContentsMargins(0, 0, 0, 0);
-
-	textLayout->addWidget(m_name);
-	textLayout->addItem(textSubLayout);
-
-	textSubLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::MinimumExpanding, QSizePolicy::Preferred));
-	textSubLayout->addWidget(m_category);
-	textSubLayout->addWidget(m_volLabel);
+	topLayout->setContentsMargins(0, 0, 0, 0);
+	topLayout->setSpacing(0);
+	topLayout->addWidget(m_mute);
+	topLayout->addWidget(m_monitor);
+	topLayout->addWidget(m_name, 1);
+	topLayout->addWidget(m_category);
+	topLayout->addWidget(m_volLabel);
 
 	meterFrame->setObjectName("volMeterFrame");
 	meterFrame->setLayout(meterLayout);
-
 	meterLayout->setContentsMargins(0, 0, 0, 0);
 	meterLayout->setSpacing(0);
 	meterLayout->addWidget(m_slider);
 	meterLayout->addWidget(m_meter);
-	meterLayout->setStretch(0, 2);
-	meterLayout->setStretch(1, 2);
 
-	buttonLayout->setContentsMargins(0, 0, 0, 0);
-	buttonLayout->setSpacing(0);
-	buttonLayout->setAlignment(Qt::AlignVCenter);
-	buttonLayout->addWidget(m_mute);
-	buttonLayout->addWidget(m_monitor);
-
-	controlLayout->addItem(buttonLayout);
-	controlLayout->addWidget(meterFrame);
-
-	layout->addItem(textLayout);
-	layout->addItem(controlLayout);
-	layout->setStretch(0, 3);
-	layout->setStretch(1, 6);
+	layout->addItem(topLayout);
+	layout->addWidget(meterFrame);
 
 	m_meter->setFocusProxy(m_slider);
 	setLayout(layout);

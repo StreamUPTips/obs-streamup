@@ -8,7 +8,8 @@
 #include "overlay-platforms-editor.hpp"
 #include "overlay-ui-common.hpp"
 #include "features-page.hpp"
-#include "font-picker.hpp"
+#include "font-backend.hpp"
+#include <streamup/ui/font-picker.hpp>
 #include "ui-helpers.hpp"
 #include <streamup/debug-logger.hpp>
 #include "version.h"
@@ -125,7 +126,6 @@ struct Row {
 	QPlainTextEdit *area = nullptr;
 	QComboBox *combo = nullptr;
 	FontPicker::FontButton *font = nullptr;
-	QToolButton *boldButton = nullptr; // a font's Bold, on the font's row
 	OverlayUI::PlatformsEditor *platforms = nullptr;
 	QLineEdit *imagePath = nullptr;
 	QLabel *thumb = nullptr;
@@ -688,10 +688,21 @@ private:
 				differs = differs || (m_rows[sub].info.applied &&
 						      DiffersFromDefault(m_rows[sub].info, m_rows[sub].info.value));
 		m_rows[hostId].reset->setVisible(differs);
+		if (Row &h = m_rows[hostId]; h.font) {
+			const QString sizeId = styleId(hostId, oc::ControlType::Number);
+			const QString boldId = styleId(hostId, oc::ControlType::Toggle, 1);
+			const QString italicId = styleId(hostId, oc::ControlType::Toggle, 2);
+			h.font->setDetail(FontPicker::StyleDetail(
+				sizeId.isEmpty() ? 0 : int(std::lround(m_rows[sizeId].info.value.toDouble())),
+				!boldId.isEmpty() && m_rows[boldId].info.value.toBool(),
+				!italicId.isEmpty() && m_rows[italicId].info.value.toBool()));
+		}
 	}
 
-	// Bold as a "B" button and Size as a number, added to a font's row.
-	void addInlineStyle(QHBoxLayout *h, const QString &hostId)
+	// A font's size, bold and italic have no widgets of their own: they are
+	// set in the font picker and shown on the font field. Their rows only
+	// hold their values.
+	void addStyleRows(const QString &hostId)
 	{
 		for (const oc::GroupInfo &g : m_info.groups) {
 			for (const oc::ControlInfo &c : g.controls) {
@@ -699,50 +710,20 @@ private:
 					continue;
 				Row sub;
 				sub.info = c;
-				const QString subId = c.id;
-				if (c.type == oc::ControlType::Toggle) {
-					sub.boldButton = new QToolButton();
-					sub.boldButton->setText(QStringLiteral("B"));
-					sub.boldButton->setCheckable(true);
-					sub.boldButton->setCursor(Qt::PointingHandCursor);
-					sub.boldButton->setFixedSize(su::S(28), su::S(28));
-					sub.boldButton->setToolTip(T("OverlayControls.Font.Bold"));
-					sub.boldButton->setAccessibleName(T("OverlayControls.Font.Bold"));
-					sub.boldButton->setStyleSheet(su::scale_qss(
-						QString("QToolButton{background:%1;color:%2;border:none;border-radius:6px;"
-							"font-size: 14px;font-weight: 800;}"
-							"QToolButton:hover{color:%3;}"
-							"QToolButton:checked{background:%4;color:%5;}")
-							.arg(su::Colors::INPUT_ON_CARD, su::Colors::TEXT_MUTED, su::Colors::TEXT_PRIMARY,
-							     su::Colors::PRIMARY_COLOR, "#FFFFFF")));
-					QToolButton *button = sub.boldButton;
-					QObject::connect(button, &QToolButton::toggled, this, [this, subId](bool on) {
-						if (!m_updating)
-							write(subId, on);
-					});
-					h->addWidget(button, 0);
-				} else if (c.type == oc::ControlType::Number) {
-					sub.number = new OverlayUI::PanelDoubleSpin();
-					sub.number->setRange(c.min, c.max);
-					sub.number->setDecimals(0);
-					sub.number->setSingleStep(1.0);
-					sub.number->setSuffix(QStringLiteral(" px"));
-					sub.number->setFixedWidth(su::S(96));
-					sub.number->setToolTip(T("OverlayControls.Font.Size"));
-					sub.number->setAccessibleName(T("OverlayControls.Font.Size"));
-					QObject::connect(sub.number, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-							 [this, subId](double v) {
-								 if (!m_updating)
-									 write(subId, v);
-							 });
-					h->addWidget(sub.number, 0);
-				} else {
-					continue;
-				}
-				m_rows.insert(subId, sub);
-				showValue(m_rows[subId]);
+				m_rows.insert(c.id, sub);
 			}
 		}
+	}
+
+	// The style control of a font: its size (Number) or the toggle for one
+	// font flag bit (1 bold, 2 italic). Empty when the font has none.
+	QString styleId(const QString &hostId, oc::ControlType type, int bit = 0) const
+	{
+		const QString want = type == oc::ControlType::Number ? "_size" : bit == 2 ? "_italic" : "_bold";
+		for (const QString &id : inlineIds(hostId))
+			if (id == hostId + want && m_rows.contains(id))
+				return id;
+		return QString();
 	}
 
 	// Returns the next free grid row.
@@ -927,48 +908,64 @@ private:
 			break;
 		}
 		case oc::ControlType::Font: {
+			// One field that opens the shared StreamUP font picker. A font on a
+			// text source's font object also carries its size, bold and italic
+			// (controls of their own), picked in the same window and shown on
+			// the field's right.
 			row.font = new FontPicker::FontButton();
 			row.font->setToolTip(c.help);
 			row.font->setAccessibleName(c.label);
 			grid->addWidget(labelBox, r, 0, Qt::AlignVCenter);
-			{
-				// The font, then its Bold and Size on the same line.
-				auto *box = new QWidget();
-				auto *h = new QHBoxLayout(box);
-				h->setContentsMargins(0, 0, 0, 0);
-				h->setSpacing(su::S(8));
-				h->addWidget(row.font, 1);
-				addInlineStyle(h, id);
-				grid->addWidget(box, r, 1);
-			}
+			grid->addWidget(row.font, r, 1);
+			addStyleRows(id);
 			QStringList suggested;
 			for (const oc::SelectOption &o : c.options)
 				suggested.append(o.value);
 			QObject::connect(row.font, &QPushButton::clicked, this, [this, id, suggested]() {
 				QPointer<OverlayPanel> self(this);
 				const QStringList kinds = oc::BoundSourceKinds(m_id, id);
-				FontPicker::Open(this, m_rows[id].font->family(), suggested, kinds,
-						 [self, id, kinds](const FontPicker::Picked &p) {
-							 if (!self || !self->m_rows.contains(id))
-								 return;
-							 self->m_rows[id].font->setFamily(p.family);
-							 self->write(id, p.family);
-							 if (!p.installed)
-								 return;
-							 if (kinds.contains("text_ft2_source")) {
-								 // FreeType 2 only reads fonts installed for
-								 // everyone: show the file so they can.
-								 self->showStatus(T("FontPicker.InstalledFt2").arg(p.family));
-								 QDesktopServices::openUrl(
-									 QUrl::fromLocalFile(QFileInfo(p.file).absolutePath()));
-								 FeaturesPage::OfferRestart(T("FontPicker.InstalledFt2").arg(p.family));
-							 } else if (kinds.contains("text_gdiplus")) {
-								 self->showStatus(T("FontPicker.InstalledRestart").arg(p.family));
-								 FeaturesPage::OfferRestart(T("FontPicker.InstalledRestart").arg(p.family));
-							 } else {
-								 self->showStatus(T("FontPicker.Installed").arg(p.family));
-							 }
-						 });
+				FontPicker::Options opt;
+				opt.title = T("FontPicker.Title");
+				opt.version = "v" PROJECT_VERSION;
+				opt.current = m_rows[id].font->family();
+				opt.suggested = suggested;
+				opt.note = FontBackend::Note(kinds);
+				const QString sizeId = styleId(id, oc::ControlType::Number);
+				const QString boldId = styleId(id, oc::ControlType::Toggle, 1);
+				const QString italicId = styleId(id, oc::ControlType::Toggle, 2);
+				opt.style = !sizeId.isEmpty() || !boldId.isEmpty();
+				if (!sizeId.isEmpty()) {
+					opt.size = int(std::lround(m_rows[sizeId].info.value.toDouble()));
+					opt.minSize = int(m_rows[sizeId].info.min);
+					opt.maxSize = int(m_rows[sizeId].info.max);
+				}
+				opt.bold = !boldId.isEmpty() && m_rows[boldId].info.value.toBool();
+				opt.italic = !italicId.isEmpty() && m_rows[italicId].info.value.toBool();
+				FontPicker::Open(
+					this, opt, FontBackend::For(kinds),
+					[self, id, kinds, sizeId, boldId, italicId](const FontPicker::Choice &p) {
+						if (!self || !self->m_rows.contains(id))
+							return;
+						self->m_rows[id].font->setFamily(p.family);
+						self->write(id, p.family);
+						auto writeIfChanged = [&](const QString &sub, const QJsonValue &v) {
+							if (sub.isEmpty() || !self->m_rows.contains(sub))
+								return;
+							if (self->m_rows[sub].info.value != v)
+								self->write(sub, v);
+						};
+						writeIfChanged(sizeId, double(p.size));
+						writeIfChanged(boldId, p.bold);
+						writeIfChanged(italicId, p.italic);
+						if (!p.prepared || !p.google)
+							return;
+						if (kinds.contains("text_ft2_source") || kinds.contains("text_gdiplus")) {
+							self->showStatus(T("FontPicker.InstalledRestart").arg(p.family));
+							FeaturesPage::OfferRestart(T("FontPicker.InstalledRestart").arg(p.family));
+						} else {
+							self->showStatus(T("FontPicker.Installed").arg(p.family));
+						}
+					});
 			});
 			break;
 		}
@@ -1098,13 +1095,12 @@ private:
 				row.sliderSpin->setValue(c.value.toDouble());
 			break;
 		case oc::ControlType::Number:
-			row.number->setValue(c.value.toDouble());
+			if (row.number)
+				row.number->setValue(c.value.toDouble());
 			break;
 		case oc::ControlType::Toggle:
 			if (row.toggle)
 				row.toggle->setChecked(c.value.toBool());
-			if (row.boldButton)
-				row.boldButton->setChecked(c.value.toBool());
 			break;
 		case oc::ControlType::Text:
 			// Never under the user's cursor: their typing wins until it lands.
@@ -1145,8 +1141,10 @@ private:
 		}
 		if (row.reset)
 			row.reset->setVisible(c.applied && DiffersFromDefault(c, c.value));
-		else
+		if (!c.inlineWith.isEmpty())
 			updateHostReset(c.inlineWith);
+		else if (row.font)
+			updateHostReset(c.id);
 		m_updating = false;
 	}
 

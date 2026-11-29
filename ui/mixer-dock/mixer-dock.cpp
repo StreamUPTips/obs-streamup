@@ -306,10 +306,13 @@ void StripArea::setVertical(bool vertical)
 	// stylesheet wins over the theme's for the same rule.
 	setStyleSheet(vertical ? QString()
 			       : StreamUP::UIStyles::scale_qss(
-					 "#hVolumeWidgets #volMeterFrame { margin-bottom: 2px; }"
-					 "#hVolumeWidgets VolumeControl QSlider { margin: 2px 0 2px; }"
+					 "#hVolumeWidgets VolumeControl { margin: 2px; padding: 3px 4px; }"
+					 "#hVolumeWidgets #volMeterFrame { margin: 0; padding: 0 2px; }"
+					 "#hVolumeWidgets VolumeControl QSlider { margin: 0; min-height: 18px; max-height: 18px; }"
+					 "#hVolumeWidgets VolumeMeter { min-height: 8px; max-height: 8px; }"
 					 "#hVolumeWidgets VolumeName QLabel { margin: 0 2px; }"
-					 "#hVolumeWidgets #volLabel { margin: 0 2px; }"));
+					 "#hVolumeWidgets #volLabel { margin: 0 2px; padding: 0; }"
+					 "#hVolumeWidgets .mixer-category { margin: 0 4px; padding: 1px 6px; }"));
 }
 
 int StripArea::dropIndexAt(const QPoint &pos) const
