@@ -44,6 +44,7 @@ struct Binding {
 	double lighten = 0.0;   // colours: >0 mixes toward white, <0 toward black
 	QString textCase;       // strings: "upper" / "lower"
 	bool letterSpace = false; // strings: "BE RIGHT" -> "B E   R I G H T"
+	int bit = 0;            // toggles: flip this bit of an integer setting (font flags: 1 = bold)
 
 	// Captured the first time the target is found, normally at install.
 	bool captured = false;
@@ -134,6 +135,9 @@ struct Control {
 	QJsonValue value;
 	bool applied = false;
 	QList<Binding> bindings;
+	// Set on the Bold and Size controls made for a font control: the id of
+	// that font control. The window shows them on the font's own row.
+	QString inlineWith;
 };
 
 struct Group {

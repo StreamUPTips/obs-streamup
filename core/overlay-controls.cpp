@@ -365,6 +365,56 @@ bool ParseManifest(const QJsonObject &m, Overlay &o, QString *error)
 			}
 			ids.insert(c.id);
 			g.controls.append(c);
+			// A font control on a text source's font object ("font.face") gets
+			// Bold and Size beside it. They write the same object's flags and
+			// size, and save, reset and go into presets like any control.
+			if (c.type == ControlType::Font && cv.toObject().value("style").toBool(true)) {
+				QList<Binding> faceLinks;
+				for (const Binding &b : c.bindings)
+					if (b.key.endsWith(QStringLiteral(".face")))
+						faceLinks.append(b);
+				if (!faceLinks.isEmpty()) {
+					Control bold;
+					bold.id = c.id + QStringLiteral("_bold");
+					bold.label = QStringLiteral("Bold");
+					bold.tab = c.tab;
+					bold.advanced = c.advanced;
+					bold.type = ControlType::Toggle;
+					bold.defaultValue = false;
+					bold.value = false;
+					bold.inlineWith = c.id;
+					Control size;
+					size.id = c.id + QStringLiteral("_size");
+					size.label = QStringLiteral("Size");
+					size.tab = c.tab;
+					size.advanced = c.advanced;
+					size.type = ControlType::Number;
+					size.min = 6.0;
+					size.max = 400.0;
+					size.step = 1.0;
+					size.decimals = 0;
+					size.defaultValue = 36.0;
+					size.value = 36.0;
+					size.inlineWith = c.id;
+					for (Binding b : faceLinks) {
+						const QString parent = b.key.left(b.key.size() - 5);
+						Binding fb = b;
+						fb.key = parent + QStringLiteral(".flags");
+						fb.bit = 1;
+						bold.bindings.append(fb);
+						Binding sb = b;
+						sb.key = parent + QStringLiteral(".size");
+						sb.integer = true;
+						size.bindings.append(sb);
+					}
+					for (Control *extra : {&bold, &size}) {
+						if (ids.contains(extra->id))
+							continue;
+						ids.insert(extra->id);
+						g.controls.append(*extra);
+					}
+				}
+			}
 		}
 		if (!g.controls.isEmpty())
 			o.groups.append(g);
@@ -434,6 +484,25 @@ void SeedImageDefault(Control &c)
 	if (!b.captured || b.original.value("t").toString() != "s")
 		return;
 	c.defaultValue = NormaliseValue(c, b.original.value("v"));
+	if (!c.applied)
+		c.value = c.defaultValue;
+}
+
+// A font's Bold and Size default to what the text source had when it was
+// installed, so Reset and a preset without them put the product's look back.
+void SeedStyleDefault(Control &c)
+{
+	if (c.inlineWith.isEmpty() || c.bindings.isEmpty())
+		return;
+	const Binding &b = c.bindings.first();
+	if (!b.captured || !b.original.contains("v"))
+		return;
+	if (c.type == ControlType::Toggle && b.bit)
+		c.defaultValue = (b.original.value("v").toInteger() & b.bit) != 0;
+	else if (c.type == ControlType::Number)
+		c.defaultValue = b.original.value("v").toDouble(c.defaultValue.toDouble());
+	else
+		return;
 	if (!c.applied)
 		c.value = c.defaultValue;
 }
@@ -607,6 +676,7 @@ void RestoreOverlayState(Overlay &o, const QJsonObject &state)
 			if (c.type == ControlType::Layout)
 				RestoreRigState(c.rig, cj.value("rig").toObject());
 			SeedImageDefault(c);
+			SeedStyleDefault(c);
 		}
 	}
 	for (const QJsonValue pv : state.value("userPresets").toArray()) {
@@ -700,6 +770,7 @@ void CaptureAll(Overlay &o)
 			if (c.type == ControlType::Layout)
 				CaptureRig(o, c);
 			SeedImageDefault(c);
+			SeedStyleDefault(c);
 		}
 	}
 	o.sceneUuids.clear();
@@ -795,12 +866,24 @@ void ResolveAutoRange(Control &c)
 
 ControlInfo MakeInfo(Overlay &o, Control &c)
 {
+	// A font's Bold and Size added after the product was installed have not
+	// read the text source yet: read it now, so their default is the size and
+	// weight the product shipped with.
+	if (!c.inlineWith.isEmpty() && !c.applied) {
+		bool fresh = false;
+		for (Binding &b : c.bindings)
+			if (!b.captured && CaptureBinding(b))
+				fresh = true;
+		if (fresh)
+			SeedStyleDefault(c);
+	}
 	ResolveAutoRange(c);
 	ControlInfo i;
 	i.id = c.id;
 	i.label = c.label;
 	i.help = c.help;
 	i.advanced = c.advanced;
+	i.inlineWith = c.inlineWith;
 	i.tab = c.tab;
 	i.type = c.type;
 	i.min = c.min;
@@ -1184,6 +1267,22 @@ bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *e
 					WriteBinding(b, *c);
 			}
 			changed.append(c->id);
+		}
+		// A preset is the whole look (Andi, 29 Nov 2026): anything it does
+		// not name goes back to the product's default, so a colour preset
+		// also puts the product's own logo, text and font back.
+		for (Group &g : o->groups) {
+			for (Control &c : g.controls) {
+				if (values.contains(c.id) || !c.applied)
+					continue;
+				for (Binding &b : c.bindings)
+					RestoreBinding(b);
+				c.value = c.defaultValue;
+				c.applied = false;
+				if (c.type == ControlType::Layout)
+					layoutChanged = true;
+				changed.append(c.id);
+			}
 		}
 		if (layoutChanged)
 			ApplyLayout(*o);

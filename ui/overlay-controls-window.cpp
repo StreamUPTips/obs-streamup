@@ -125,6 +125,7 @@ struct Row {
 	QPlainTextEdit *area = nullptr;
 	QComboBox *combo = nullptr;
 	FontPicker::FontButton *font = nullptr;
+	QToolButton *boldButton = nullptr; // a font's Bold, on the font's row
 	OverlayUI::PlatformsEditor *platforms = nullptr;
 	QLineEdit *imagePath = nullptr;
 	QLabel *thumb = nullptr;
@@ -444,7 +445,7 @@ private:
 			QList<const oc::ControlInfo *> controls;
 			QList<const oc::ControlInfo *> rare;
 			for (const oc::ControlInfo &c : g.controls)
-				if (c.tab == tab && c.type != oc::ControlType::Layout)
+				if (c.tab == tab && c.type != oc::ControlType::Layout && c.inlineWith.isEmpty())
 					(c.advanced ? rare : controls).append(&c);
 			if (!rare.isEmpty()) {
 				if (!more)
@@ -664,6 +665,86 @@ private:
 
 	// ------------------------------------------------------------ rows
 
+	// The ids of the controls shown on a font control's row (its Bold and Size).
+	QStringList inlineIds(const QString &hostId) const
+	{
+		QStringList ids;
+		for (const oc::GroupInfo &g : m_info.groups)
+			for (const oc::ControlInfo &c : g.controls)
+				if (c.inlineWith == hostId)
+					ids.append(c.id);
+		return ids;
+	}
+
+	// A font row's reset arrow also stands for its Bold and Size.
+	void updateHostReset(const QString &hostId)
+	{
+		if (hostId.isEmpty() || !m_rows.contains(hostId) || !m_rows[hostId].reset)
+			return;
+		const Row &host = m_rows[hostId];
+		bool differs = host.info.applied && DiffersFromDefault(host.info, host.info.value);
+		for (const QString &sub : inlineIds(hostId))
+			if (m_rows.contains(sub))
+				differs = differs || (m_rows[sub].info.applied &&
+						      DiffersFromDefault(m_rows[sub].info, m_rows[sub].info.value));
+		m_rows[hostId].reset->setVisible(differs);
+	}
+
+	// Bold as a "B" button and Size as a number, added to a font's row.
+	void addInlineStyle(QHBoxLayout *h, const QString &hostId)
+	{
+		for (const oc::GroupInfo &g : m_info.groups) {
+			for (const oc::ControlInfo &c : g.controls) {
+				if (c.inlineWith != hostId)
+					continue;
+				Row sub;
+				sub.info = c;
+				const QString subId = c.id;
+				if (c.type == oc::ControlType::Toggle) {
+					sub.boldButton = new QToolButton();
+					sub.boldButton->setText(QStringLiteral("B"));
+					sub.boldButton->setCheckable(true);
+					sub.boldButton->setCursor(Qt::PointingHandCursor);
+					sub.boldButton->setFixedSize(su::S(28), su::S(28));
+					sub.boldButton->setToolTip(T("OverlayControls.Font.Bold"));
+					sub.boldButton->setAccessibleName(T("OverlayControls.Font.Bold"));
+					sub.boldButton->setStyleSheet(su::scale_qss(
+						QString("QToolButton{background:%1;color:%2;border:none;border-radius:6px;"
+							"font-size: 14px;font-weight: 800;}"
+							"QToolButton:hover{color:%3;}"
+							"QToolButton:checked{background:%4;color:%5;}")
+							.arg(su::Colors::INPUT_ON_CARD, su::Colors::TEXT_MUTED, su::Colors::TEXT_PRIMARY,
+							     su::Colors::PRIMARY_COLOR, "#FFFFFF")));
+					QToolButton *button = sub.boldButton;
+					QObject::connect(button, &QToolButton::toggled, this, [this, subId](bool on) {
+						if (!m_updating)
+							write(subId, on);
+					});
+					h->addWidget(button, 0);
+				} else if (c.type == oc::ControlType::Number) {
+					sub.number = new OverlayUI::PanelDoubleSpin();
+					sub.number->setRange(c.min, c.max);
+					sub.number->setDecimals(0);
+					sub.number->setSingleStep(1.0);
+					sub.number->setSuffix(QStringLiteral(" px"));
+					sub.number->setFixedWidth(su::S(96));
+					sub.number->setToolTip(T("OverlayControls.Font.Size"));
+					sub.number->setAccessibleName(T("OverlayControls.Font.Size"));
+					QObject::connect(sub.number, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+							 [this, subId](double v) {
+								 if (!m_updating)
+									 write(subId, v);
+							 });
+					h->addWidget(sub.number, 0);
+				} else {
+					continue;
+				}
+				m_rows.insert(subId, sub);
+				showValue(m_rows[subId]);
+			}
+		}
+	}
+
 	// Returns the next free grid row.
 	int addRow(QGridLayout *grid, int r, const oc::ControlInfo &c)
 	{
@@ -695,6 +776,10 @@ private:
 		QObject::connect(row.reset, &QToolButton::clicked, this, [this, id]() {
 			oc::ResetControl(m_id, id);
 			refreshControl(id);
+			for (const QString &sub : inlineIds(id)) {
+				oc::ResetControl(m_id, sub);
+				refreshControl(sub);
+			}
 		});
 
 		int next = r + 1;
@@ -846,7 +931,16 @@ private:
 			row.font->setToolTip(c.help);
 			row.font->setAccessibleName(c.label);
 			grid->addWidget(labelBox, r, 0, Qt::AlignVCenter);
-			grid->addWidget(row.font, r, 1);
+			{
+				// The font, then its Bold and Size on the same line.
+				auto *box = new QWidget();
+				auto *h = new QHBoxLayout(box);
+				h->setContentsMargins(0, 0, 0, 0);
+				h->setSpacing(su::S(8));
+				h->addWidget(row.font, 1);
+				addInlineStyle(h, id);
+				grid->addWidget(box, r, 1);
+			}
 			QStringList suggested;
 			for (const oc::SelectOption &o : c.options)
 				suggested.append(o.value);
@@ -1007,7 +1101,10 @@ private:
 			row.number->setValue(c.value.toDouble());
 			break;
 		case oc::ControlType::Toggle:
-			row.toggle->setChecked(c.value.toBool());
+			if (row.toggle)
+				row.toggle->setChecked(c.value.toBool());
+			if (row.boldButton)
+				row.boldButton->setChecked(c.value.toBool());
 			break;
 		case oc::ControlType::Text:
 			// Never under the user's cursor: their typing wins until it lands.
@@ -1046,7 +1143,10 @@ private:
 		case oc::ControlType::Layout:
 			break;
 		}
-		row.reset->setVisible(c.applied && DiffersFromDefault(c, c.value));
+		if (row.reset)
+			row.reset->setVisible(c.applied && DiffersFromDefault(c, c.value));
+		else
+			updateHostReset(c.inlineWith);
 		m_updating = false;
 	}
 
@@ -1087,8 +1187,12 @@ private:
 			Row &row = m_rows[controlId];
 			row.info.value = value;
 			row.info.applied = true;
-			row.reset->setVisible(DiffersFromDefault(row.info, value));
-			row.drift->hide();
+			if (row.reset)
+				row.reset->setVisible(DiffersFromDefault(row.info, value));
+			else
+				updateHostReset(row.info.inlineWith);
+			if (row.drift)
+				row.drift->hide();
 		}
 	}
 
@@ -1244,7 +1348,8 @@ private:
 		oc::SyncFromSources(m_id);
 		const QStringList drifted = oc::DriftedControls(m_id);
 		for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
-			it->drift->setVisible(drifted.contains(it.key()));
+			if (it->drift)
+				it->drift->setVisible(drifted.contains(it.key()));
 	}
 
 	void updateMissingNote()

@@ -721,6 +721,15 @@ bool WriteBinding(Binding &b, const Control &c)
 	}
 	case ControlType::Toggle: {
 		const bool on = ToggleResult(b, c.value.toBool());
+		if (b.bit) {
+			// One bit of an integer (a font's bold flag): the other bits stay.
+			const long long bit = b.bit;
+			UpdateKey(target, b.key, [on, bit](obs_data_t *d, const char *k) {
+				const long long now = obs_data_get_int(d, k);
+				obs_data_set_int(d, k, on ? (now | bit) : (now & ~bit));
+			});
+			break;
+		}
 		UpdateKey(target, b.key, [on](obs_data_t *d, const char *k) { obs_data_set_bool(d, k, on); });
 		break;
 	}
@@ -812,7 +821,9 @@ bool BindingDrifted(Binding &b, const Control &c)
 				break;
 			}
 			case ControlType::Toggle:
-				drifted = obs_data_get_bool(container, k.constData()) != ToggleResult(b, c.value.toBool());
+				drifted = (b.bit ? (obs_data_get_int(container, k.constData()) & b.bit) != 0
+						 : obs_data_get_bool(container, k.constData())) !=
+					  ToggleResult(b, c.value.toBool());
 				break;
 			case ControlType::Text:
 			case ControlType::TextArea:
@@ -905,7 +916,8 @@ QJsonValue ReadBack(Binding &b, const Control &c)
 			break;
 		}
 		case ControlType::Toggle:
-			out = ToggleResult(b, obs_data_get_bool(container, k.constData()));
+			out = ToggleResult(b, b.bit ? (obs_data_get_int(container, k.constData()) & b.bit) != 0
+						    : obs_data_get_bool(container, k.constData()));
 			break;
 		case ControlType::Text:
 		case ControlType::TextArea:

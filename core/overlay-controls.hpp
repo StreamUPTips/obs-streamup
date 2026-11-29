@@ -100,6 +100,7 @@ struct ControlInfo {
 	int links = 0;
 	int missing = 0;                   // links whose target no longer exists
 	bool advanced = false;             // manifest "advanced": folded under More options
+	QString inlineWith;                // shown on this font control's row (its Bold and Size)
 };
 
 struct GroupInfo {
