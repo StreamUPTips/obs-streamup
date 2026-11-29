@@ -1084,8 +1084,21 @@ void MixerDock::buildUi()
 	root->setContentsMargins(0, 0, 0, 0);
 	root->setSpacing(0);
 
+	// The tabs sit in the strips' column: inset by the same 6 px as a strip
+	// (the scroll area's padding plus the strip's margin), with a strip's gap
+	// above them. Rounded on every corner, so they read as a row of pills
+	// rather than folder tabs hanging off the title bar with nothing under
+	// them. Only the shape is set here; the colours stay the theme's.
+	auto *tabRow = new QHBoxLayout();
+	tabRow->setContentsMargins(S(6), S(6), S(6), 0);
+	tabRow->setSpacing(0);
 	m_tabBar = new MixerTabBar(this);
-	root->addWidget(m_tabBar);
+	m_tabBar->setStyleSheet(QStringLiteral("#StreamUPMixerTabBar::tab { border-radius: %1px; margin: 0 %2px; }"
+					       "#StreamUPMixerTabBar::tab:first { margin-left: 0; }")
+					.arg(S(8))
+					.arg(S(2)));
+	tabRow->addWidget(m_tabBar);
+	root->addLayout(tabRow);
 
 	// stackedMixerArea > [vh]MixerScrollArea > [vh]VolumeWidgets, as OBS's
 	// mixer nests them.

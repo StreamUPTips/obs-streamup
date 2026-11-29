@@ -9,6 +9,7 @@
 ## Bug Fixes
 - **Slimmer Horizontal Mixer** The StreamUP Mixer in horizontal layout was chunky under the StreamUP theme. Each channel is now two slim lines: mute, monitor, name and level on top, the slider and meter under it.
 - **Mixer Layout Tweak Only Tidies Upright Mixers** Its centring was spreading out horizontal mixers too. It now leaves them alone and only tightens the gaps.
+- **Mixer Tabs Belong To The Mixer** The tabs at the top of the StreamUP Mixer hung off the title bar like loose folder tabs with nothing under them. They're now a row of rounded tabs lined up with your channels.
 - **Icon Picker Tabs** The OBS, Common and Custom tabs in the toolbar's icon picker were clipped and overlapping. They are now a clear switcher, and a custom icon opens on the Custom tab.
 - **Mixer Layout Preview** The Off and On picture in Tools and tweaks now shows what the tweak really does.
 
