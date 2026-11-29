@@ -1,3 +1,4 @@
+#include <QSlider>
 #include "mixer-enhancements.hpp"
 #include "theme-enhancements.hpp"
 #include <streamup/ui/gallery-style.hpp>
@@ -622,14 +623,21 @@ void EnhanceVolumeControl(QWidget* volumeControl)
         volumeControl->setProperty("streamup_margins_set", true);
     }
 
-    // Center the dB label
-    CenterVolumeLabel(volumeControl);
+    // The centring and the wrapped names are made for upright channels. On a
+    // horizontal mixer they spread each row out and make it chunky, so a
+    // horizontal channel only gets the tighter margins and the icon tint.
+    QSlider* slider = volumeControl->findChild<QSlider*>();
+    const bool horizontal = slider && slider->orientation() == Qt::Horizontal;
+    if (!horizontal) {
+        // Center the dB label
+        CenterVolumeLabel(volumeControl);
 
-    // Center all content horizontally
-    CenterVolumeControlContent(volumeControl);
+        // Center all content horizontally
+        CenterVolumeControlContent(volumeControl);
 
-    // Enable multi-line source names
-    EnableMultiLineName(volumeControl);
+        // Enable multi-line source names
+        EnableMultiLineName(volumeControl);
+    }
 
     // Keep mute/monitor icons tinted after OBS replaces them
     InstallIconTintWatchers(volumeControl);

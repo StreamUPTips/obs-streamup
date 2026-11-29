@@ -313,7 +313,9 @@ void MixerStrip::buildHorizontal()
 	auto *controlLayout = new QHBoxLayout;
 	auto *meterFrame = new QFrame;
 	auto *meterLayout = new QVBoxLayout;
-	auto *buttonLayout = new QVBoxLayout;
+	// Mute and monitor side by side, not stacked: stacked they set each
+	// row's height and the horizontal mixer comes out chunky.
+	auto *buttonLayout = new QHBoxLayout;
 
 	m_meter->setVertical(false);
 	m_meter->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
@@ -348,6 +350,7 @@ void MixerStrip::buildHorizontal()
 
 	buttonLayout->setContentsMargins(0, 0, 0, 0);
 	buttonLayout->setSpacing(0);
+	buttonLayout->setAlignment(Qt::AlignVCenter);
 	buttonLayout->addWidget(m_mute);
 	buttonLayout->addWidget(m_monitor);
 

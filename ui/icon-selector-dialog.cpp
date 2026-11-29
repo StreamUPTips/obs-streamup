@@ -74,6 +74,7 @@ IconSelectorDialog::IconSelectorDialog(const QString& currentIcon,
         // If it's a custom icon, also set it in the custom tab
         if (useCustomIconFlag && !currentCustomIcon.isEmpty()) {
             customIconPath->setText(currentCustomIcon);
+            iconTabPicker->setCurrentIndex(2);
         }
     }
 }
@@ -81,7 +82,8 @@ IconSelectorDialog::IconSelectorDialog(const QString& currentIcon,
 void IconSelectorDialog::setupUI() {
     // Icon tabs
     setupIconTabs();
-    mainLayout->addWidget(iconTabs);
+    mainLayout->addWidget(iconTabPicker, 0, Qt::AlignLeft);
+    mainLayout->addWidget(iconTabs, 1);
 
     // Dialog buttons in footer (right-anchored action slot)
     okButton = new PillButton(obs_module_text("UI.Button.OK"), "primary");
@@ -95,7 +97,14 @@ void IconSelectorDialog::setupUI() {
 }
 
 void IconSelectorDialog::setupIconTabs() {
-    iconTabs = new QTabWidget(this);
+    // A segmented picker over a stack, like the WebSocket button window. A
+    // QTabWidget here clipped its labels under the StreamUP theme.
+    iconTabs = new QStackedWidget(this);
+    iconTabPicker = new SegmentedControl({obs_module_text("IconSelector.Tab.OBS"),
+                                          obs_module_text("IconSelector.Tab.Common"),
+                                          obs_module_text("IconSelector.Tab.Custom")},
+                                         this);
+    iconTabPicker->onChanged([this](int index) { iconTabs->setCurrentIndex(index); });
 
     // OBS Icons Tab
     obsScrollArea = new QScrollArea(iconTabs);
@@ -103,7 +112,7 @@ void IconSelectorDialog::setupIconTabs() {
     obsIconsLayout = new QGridLayout(obsIconsWidget);
     obsScrollArea->setWidget(obsIconsWidget);
     obsScrollArea->setWidgetResizable(true);
-    iconTabs->addTab(obsScrollArea, "OBS Icons");
+    iconTabs->addWidget(obsScrollArea);
 
     // Common Icons Tab
     commonScrollArea = new QScrollArea(iconTabs);
@@ -111,7 +120,7 @@ void IconSelectorDialog::setupIconTabs() {
     commonIconsLayout = new QGridLayout(commonIconsWidget);
     commonScrollArea->setWidget(commonIconsWidget);
     commonScrollArea->setWidgetResizable(true);
-    iconTabs->addTab(commonScrollArea, "Common Icons");
+    iconTabs->addWidget(commonScrollArea);
 
     // Custom Icons Tab
     customScrollArea = new QScrollArea(iconTabs);
@@ -136,7 +145,7 @@ void IconSelectorDialog::setupIconTabs() {
 
     customScrollArea->setWidget(customIconsWidget);
     customScrollArea->setWidgetResizable(true);
-    iconTabs->addTab(customScrollArea, "Custom Icons");
+    iconTabs->addWidget(customScrollArea);
 
     // Connect signals
     connect(browseCustomButton, &QPushButton::clicked, this, &IconSelectorDialog::onBrowseCustomIcon);

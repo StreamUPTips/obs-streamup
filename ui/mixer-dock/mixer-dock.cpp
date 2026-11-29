@@ -300,6 +300,16 @@ void StripArea::setVertical(bool vertical)
 	setSizePolicy(QSizePolicy::Preferred, vertical ? QSizePolicy::Preferred : QSizePolicy::Maximum);
 	m_layout->setDirection(vertical ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
 	m_layout->setAlignment(vertical ? Qt::AlignLeft : Qt::AlignTop);
+	// Themes size horizontal channels for OBS's own mixer, with roomy gaps
+	// around the slider and meter (the StreamUP theme's are 6 to 8 px each).
+	// Here they are trimmed so a horizontal row stays slim. A widget's own
+	// stylesheet wins over the theme's for the same rule.
+	setStyleSheet(vertical ? QString()
+			       : StreamUP::UIStyles::scale_qss(
+					 "#hVolumeWidgets #volMeterFrame { margin-bottom: 2px; }"
+					 "#hVolumeWidgets VolumeControl QSlider { margin: 2px 0 2px; }"
+					 "#hVolumeWidgets VolumeName QLabel { margin: 0 2px; }"
+					 "#hVolumeWidgets #volLabel { margin: 0 2px; }"));
 }
 
 int StripArea::dropIndexAt(const QPoint &pos) const

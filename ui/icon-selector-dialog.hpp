@@ -9,7 +9,7 @@
 #include <QToolButton>
 #include <QScrollArea>
 #include <QFileDialog>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QLineEdit>
 #include <QButtonGroup>
 #include <QRadioButton>
@@ -17,6 +17,7 @@
 #include <QIcon>
 #include <streamup/ui/window-chrome.hpp>
 #include <streamup/ui/pill-button.hpp>
+#include <streamup/ui/segmented-control.hpp>
 
 namespace StreamUP {
 
@@ -53,7 +54,8 @@ private:
     // UI Components
     QVBoxLayout* mainLayout;        // chrome.content
     QHBoxLayout* footerButtons;     // chrome.footerButtons (right-anchored action slot)
-    QTabWidget* iconTabs;
+    QStackedWidget* iconTabs;
+    StreamUP::UIStyles::SegmentedControl* iconTabPicker = nullptr;
     QScrollArea* obsScrollArea;
     QScrollArea* commonScrollArea;
     QScrollArea* customScrollArea;
