@@ -7215,6 +7215,36 @@ static QString CustomTabToken(const QString &name)
     return QString::fromLatin1(kTabTokenCustomPrefix) + name;
 }
 
+// A folder in a custom tab is drawn the way the same folder is in the Scenes
+// tree: its colour, its custom icon and its icon colour, and the open or
+// closed folder otherwise. Without this a folder added to a tab came across
+// bare (Andi, 30 Nov 2026).
+static void StyleTabFolder(QStandardItem *tabFolder, SceneTreeModel *model, bool expanded)
+{
+    if (!tabFolder) {
+        return;
+    }
+    QStandardItem *source = model ? model->findFolderItemByName(tabFolder->text()) : nullptr;
+    if (source) {
+        tabFolder->setData(source->data(Qt::UserRole + 1), Qt::UserRole + 1);
+        tabFolder->setData(source->data(CustomIconRole), CustomIconRole);
+        tabFolder->setData(source->data(CustomIconColorRole), CustomIconColorRole);
+    }
+
+    StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
+    if (!settings.sceneOrganiserShowIcons) {
+        tabFolder->setIcon(QIcon());
+        return;
+    }
+    const QColor tint = tabFolder->data(CustomIconColorRole).value<QColor>();
+    const QIcon custom = ResolveIconSpec(tabFolder->data(CustomIconRole).toString(), tint);
+    if (!custom.isNull()) {
+        tabFolder->setIcon(custom);
+        return;
+    }
+    tabFolder->setIcon(GetFolderIcon(expanded, tint.isValid() ? tint : QApplication::palette().color(QPalette::Text)));
+}
+
 void SceneOrganiserDock::setupQuickTabs()
 {
     m_quickTabs = new QTabBar(this);
@@ -7290,7 +7320,7 @@ void SceneOrganiserDock::setupQuickTabs()
         }
         if (QStandardItem *item = m_quickModel->itemFromIndex(m_quickProxy->mapToSource(index))) {
             if (item->data(TabItemIsFolderRole).toBool()) {
-                item->setIcon(GetFolderIcon(expanded, palette().color(QPalette::Text)));
+                StyleTabFolder(item, m_model, expanded);
             }
         }
     };
@@ -7530,9 +7560,8 @@ void SceneOrganiserDock::refreshQuickList()
                     QStandardItem *folder = new QStandardItem(node.name);
                     // Tab folders are drawn expanded unless the tree is
                     // collapsed, which refreshQuickList applies just below.
-                    folder->setIcon(GetFolderIcon(!m_quickTreeCollapsed,
-                                                  palette().color(QPalette::Text)));
                     folder->setData(true, TabItemIsFolderRole);
+                    StyleTabFolder(folder, m_model, !m_quickTreeCollapsed);
                     folder->setEditable(false);
                     folder->setDropEnabled(true);
                     folder->setDragEnabled(true);
