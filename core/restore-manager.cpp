@@ -330,9 +330,18 @@ Inspection Inspect(const QString &archivePath)
 			if (!theme.isEmpty())
 				themeFileCounts[theme]++;
 		} else if (name.startsWith(QStringLiteral("media/"))) {
-			result.mediaFiles++;
+			// Count files only, never the folder entries some zip tools add.
+			if (!name.endsWith(QLatin1Char('/'))) {
+				result.mediaFiles++;
+				// media/<kind>/<hash>/<file>: show the file and its kind, not the hash folder.
+				const QStringList parts = name.mid(QStringLiteral("media/").size()).split(QLatin1Char('/'));
+				result.mediaNames << (parts.size() > 1 ? QStringLiteral("%1  (%2)").arg(parts.last(), parts.first())
+								 : parts.last());
+			}
 		}
 	}
+
+	result.mediaNames.sort(Qt::CaseInsensitive);
 
 	for (auto it = pluginFileCounts.constBegin(); it != pluginFileCounts.constEnd(); ++it)
 		result.pluginConfigNames << QStringLiteral("%1  (%2 files)").arg(it.key()).arg(it.value());

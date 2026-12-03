@@ -42,6 +42,7 @@ struct Inspection {
 	QStringList profileNames;
 	QStringList pluginConfigNames; // plugin folder names, with a file count each
 	QStringList themeNames;        // top-level theme names, not every asset file
+	QStringList mediaNames;        // media files as "<file>  (<kind>)", e.g. "logo.png  (images)"
 
 	// Plugins the backup was taken with that are not installed here. Restoring
 	// without them leaves dead sources, so this is shown before confirming.

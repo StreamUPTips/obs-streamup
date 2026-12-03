@@ -300,7 +300,7 @@ void ShowRestoreDialog(QWidget *over)
 	addSimplePage(obs_module_text("Restore.Tab.Short.Plugins"), info.pluginConfigNames, info.pluginConfigFiles);
 	addSimplePage(obs_module_text("Restore.Tab.Themes"), info.themeNames, info.themeFiles);
 	if (info.mediaFiles > 0)
-		addSimplePage(obs_module_text("Restore.Tab.Media"), QStringList(), info.mediaFiles);
+		addSimplePage(obs_module_text("Restore.Tab.Media"), info.mediaNames, info.mediaFiles);
 
 	auto *picker = new su::SegmentedControl(pageLabels);
 	contentsCard->addWidget(picker);

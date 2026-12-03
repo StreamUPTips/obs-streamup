@@ -10,6 +10,7 @@
 - **Slimmer Horizontal Mixer** The StreamUP Mixer in horizontal layout was chunky under the StreamUP theme. Each channel is now two slim lines: mute, monitor, name and level on top, the slider and meter under it, with Active as a small tag beside the level.
 - **Mixer Layout Tweak Only Tidies Upright Mixers** Its centring was spreading out horizontal mixers too. It now leaves them alone and only tightens the gaps.
 - **Mixer Tabs Belong To The Mixer** The tabs at the top of the StreamUP Mixer hung off the title bar like loose folder tabs with nothing under them. They're now a row of rounded tabs lined up with your channels.
+- **Media Tab Shows Your Files** When you restore a backup that carries media, the Media tab said "Nothing in this section" even though its count showed the files. It now lists every image, video and sound in the backup.
 - **Folders Keep Their Look In Custom Tabs** Adding a folder to one of your own Scene Organiser tabs dropped its colour and icon. It now looks exactly like it does in your Scenes list.
 - **Icon Picker Tabs** The OBS, Common and Custom tabs in the toolbar's icon picker were clipped and overlapping. They are now a clear switcher, and a custom icon opens on the Custom tab.
 - **Mixer Layout Preview** The Off and On picture in Tools and tweaks now shows what the tweak really does.
