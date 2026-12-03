@@ -1373,8 +1373,8 @@ static obs_properties_t *GetProperties(void *data)
 		std::string("<br><b>Adjustment Layer</b>"
 			    " &middot; <a href='https://streamup.tips'>StreamUP</a> v") +
 		PROJECT_VERSION +
-		"<br><br><a href='https://paypal.me/andilippi'>"
-		"Send us a Beer!</a>";
+		"<br><br><a href='https://streamup.tips/premium'>"
+		"StreamUP Premium</a>";
 	obs_properties_add_text(props, "info_footer", footer.c_str(),
 				OBS_TEXT_INFO);
 
