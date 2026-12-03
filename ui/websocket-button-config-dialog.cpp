@@ -405,8 +405,19 @@ void WebSocketButtonConfigDialog::setupRequestSection()
 	streamUPRequestList->setStyleSheet(listStyle() + QString("QListWidget{background:%1;}").arg(Colors::INPUT_ON_CARD));
 	useScrollBars(streamUPRequestList);
 	streamUPRequestList->addItems(StreamUP::ToolbarConfig::streamUPVendorRequests());
+	// The request names are code names ("CheckRequiredPlugins"), so each one
+	// carries its plain description as a tooltip and under the list.
+	for (int i = 0; i < streamUPRequestList->count(); ++i) {
+		QListWidgetItem *item = streamUPRequestList->item(i);
+		item->setToolTip(streamUPRequestDescription(item->text()));
+	}
+	streamUPDescription = new QLabel(supPage);
+	streamUPDescription->setWordWrap(true);
+	streamUPDescription->setStyleSheet(dimLabelStyle());
+	streamUPDescription->setVisible(false);
 	supPageLayout->addWidget(streamUPSearch);
 	supPageLayout->addWidget(streamUPRequestList);
+	supPageLayout->addWidget(streamUPDescription);
 	requestStack->addWidget(supPage);
 
 	// Page 2 — another plugin's vendor. Nothing can enumerate those, so it is free text.
@@ -435,7 +446,13 @@ void WebSocketButtonConfigDialog::setupRequestSection()
 	connect(streamUPSearch, &QLineEdit::textChanged, this,
 		[this](const QString &text) { filterList(streamUPRequestList, text); });
 	connect(obsRequestList, &QListWidget::currentRowChanged, this, [this](int) { onRequestChanged(); });
-	connect(streamUPRequestList, &QListWidget::currentRowChanged, this, [this](int) { onRequestChanged(); });
+	connect(streamUPRequestList, &QListWidget::currentRowChanged, this, [this](int) {
+		QListWidgetItem *item = streamUPRequestList->currentItem();
+		const QString text = item ? streamUPRequestDescription(item->text()) : QString();
+		streamUPDescription->setText(text);
+		streamUPDescription->setVisible(!text.isEmpty());
+		onRequestChanged();
+	});
 	connect(vendorRequestEdit, &QLineEdit::textChanged, this, [this](const QString &) { onRequestChanged(); });
 	connect(vendorNameEdit, &QLineEdit::textChanged, this, [this](const QString &) { validateInput(); });
 }
@@ -521,11 +538,21 @@ void WebSocketButtonConfigDialog::refreshPreview()
 	m_preview->setIconPath(selectedIconPath);
 }
 
+QString WebSocketButtonConfigDialog::streamUPRequestDescription(const QString &request)
+{
+	const QByteArray key = QString("WebSocket.Command.%1.Description").arg(request).toUtf8();
+	const char *text = nullptr;
+	if (!obs_module_get_string(key.constData(), &text) || !text)
+		return QString();
+	return QString::fromUtf8(text);
+}
+
 void WebSocketButtonConfigDialog::filterList(QListWidget *list, const QString &needle)
 {
 	for (int i = 0; i < list->count(); ++i) {
 		QListWidgetItem *item = list->item(i);
-		item->setHidden(!needle.isEmpty() && !item->text().contains(needle, Qt::CaseInsensitive));
+		item->setHidden(!needle.isEmpty() && !item->text().contains(needle, Qt::CaseInsensitive) &&
+			       !item->toolTip().contains(needle, Qt::CaseInsensitive));
 	}
 }
 

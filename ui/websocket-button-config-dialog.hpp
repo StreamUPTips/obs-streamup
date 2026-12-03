@@ -77,6 +77,7 @@ private:
 	void setExistingItem(std::shared_ptr<StreamUP::ToolbarConfig::WebSocketButtonItem> item);
 
 	static void filterList(QListWidget *list, const QString &needle);
+	static QString streamUPRequestDescription(const QString &request);
 
 	// Chrome
 	QVBoxLayout *mainLayout;    // chrome.content
@@ -89,6 +90,7 @@ private:
 	QListWidget *obsRequestList;
 	StreamUP::UIStyles::SearchField *streamUPSearch;
 	QListWidget *streamUPRequestList;
+	QLabel *streamUPDescription = nullptr;
 	QLineEdit *vendorNameEdit;
 	QLineEdit *vendorRequestEdit;
 

@@ -13,6 +13,8 @@
 - **Folders Keep Their Look In Custom Tabs** Adding a folder to one of your own Scene Organiser tabs dropped its colour and icon. It now looks exactly like it does in your Scenes list.
 - **Icon Picker Tabs** The OBS, Common and Custom tabs in the toolbar's icon picker were clipped and overlapping. They are now a clear switcher, and a custom icon opens on the Custom tab.
 - **Mixer Layout Preview** The Off and On picture in Tools and tweaks now shows what the tweak really does.
+- **Clearer WebSocket Buttons** Picking a StreamUP request for a toolbar button only showed its code name, so Check Required Plugins looked like a check for StreamUP updates. Each request now says what it does under the list and when you hover it, and search finds them by what they do.
+- **StreamUP Premium In The Footer** The line at the bottom of every StreamUP window said Send us a beer. It now links to StreamUP Premium.
 
 # StreamUP v3.0.0 - Major Update
 
