@@ -6957,6 +6957,16 @@ void SceneTreeView::keyPressEvent(QKeyEvent *event)
         return;
     }
 
+    // While a scene or folder name is being edited inline, the dock's own keys
+    // must do nothing. QLineEdit ignores Return after confirming the edit, so the
+    // key bubbles up to this view: without this guard, pressing Enter to confirm a
+    // rename in Studio Mode also sent the preview scene to program (GitHub #56).
+    // The delegate has already queued the commit, so swallowing the key is safe.
+    if (state() == QAbstractItemView::EditingState) {
+        event->accept();
+        return;
+    }
+
     // Handle hotkeys
     if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
         // Delete/Remove hotkey
