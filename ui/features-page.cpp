@@ -395,17 +395,19 @@ private:
 		Card *c = cardFor(id);
 		if (!c)
 			return;
-		if (!on && id == "adjustment-layer") {
+		const bool layer = id == "adjustment-layer";
+		if (!on && (layer || id == "placeholder")) {
 			// A source type: switching it off hides it in every scene that
 			// uses it. Say so first, and never do it silently.
-			const int scenes = ft::AdjustmentLayerSceneCount();
+			const int scenes = ft::SceneCountUsing(layer ? "streamup_adjustment_layer"
+								   : "streamup_placeholder");
 			if (scenes > 0) {
 				QPointer<ToolsPanel> self(this);
 				const QSignalBlocker block(c->toggle);
 				c->toggle->setChecked(true);
-				su::confirm(window(), T("Features.AdjustmentLayer.WarnTitle"),
-					    (scenes == 1 ? T("Features.AdjustmentLayer.WarnOne")
-							 : T("Features.AdjustmentLayer.WarnMany").arg(scenes)),
+				su::confirm(window(), T(layer ? "Features.AdjustmentLayer.WarnTitle" : "Features.Placeholder.WarnTitle"),
+					    (scenes == 1 ? T(layer ? "Features.AdjustmentLayer.WarnOne" : "Features.Placeholder.WarnOne")
+							 : T(layer ? "Features.AdjustmentLayer.WarnMany" : "Features.Placeholder.WarnMany").arg(scenes)),
 					    T("Features.TurnOff"), "danger", [self, id]() {
 						    if (!self)
 							    return;

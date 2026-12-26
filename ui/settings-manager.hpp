@@ -51,6 +51,7 @@ struct ModuleSettings {
     bool themeEnhancements;
     bool websocketApi;
     bool adjustmentLayerSource;
+    bool placeholderSource;
 
     ModuleSettings() :
         toolbar(true),
@@ -65,7 +66,8 @@ struct ModuleSettings {
         studioModeEnhancements(true),
         themeEnhancements(true),
         websocketApi(true),
-        adjustmentLayerSource(true) {}
+        adjustmentLayerSource(true),
+        placeholderSource(true) {}
 };
 
 /**
@@ -82,6 +84,7 @@ struct AppliedModuleSnapshot {
     bool themeEnhancements;
     bool websocketApi;
     bool adjustmentLayerSource;
+    bool placeholderSource;
 
     AppliedModuleSnapshot() :
         sceneOrganiser(true),
@@ -91,7 +94,8 @@ struct AppliedModuleSnapshot {
         studioModeEnhancements(true),
         themeEnhancements(true),
         websocketApi(true),
-        adjustmentLayerSource(true) {}
+        adjustmentLayerSource(true),
+        placeholderSource(true) {}
 };
 
 /**

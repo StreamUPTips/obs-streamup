@@ -48,6 +48,7 @@
 #include "multidock/multidock_manager.hpp"
 #include "multidock/multidock_utils.hpp"
 #include "sources/adjustment-layer.hpp"
+#include "sources/placeholder.hpp"
 
 // Standard library
 #include <filesystem>
@@ -709,6 +710,10 @@ static void RegisterWebsocketRequests()
 	RegisterGated("SetScaleFiltering", StreamUP::WebSocketAPI::WebsocketRequestSetScaleFiltering, nullptr);
 	RegisterGated("GetDownmixMono", StreamUP::WebSocketAPI::WebsocketRequestGetDownmixMono, nullptr);
 	RegisterGated("SetDownmixMono", StreamUP::WebSocketAPI::WebsocketRequestSetDownmixMono, nullptr);
+
+	// Placeholder source
+	RegisterGated("SetPlaceholder", StreamUP::Placeholder::SetRequest, "placeholder");
+	RegisterGated("GetPlaceholder", StreamUP::Placeholder::GetRequest, "placeholder");
 	
 	// UI interaction
 	RegisterGated("OpenSourceProperties", StreamUP::WebSocketAPI::WebsocketOpenSourceProperties, nullptr);
@@ -1251,6 +1256,10 @@ bool obs_module_load()
 	} else {
 		blog(LOG_INFO, "[StreamUP] Module 'adjustment_layer_source' disabled — skipping registration");
 	}
+	if (mod.placeholderSource)
+		StreamUP::Placeholder::Register();
+	else
+		blog(LOG_INFO, "[StreamUP] Module 'placeholder_source' disabled — skipping registration");
 
 	try {
 
@@ -1338,6 +1347,7 @@ bool obs_module_load()
 			snap.mixerDock = mod.mixerDock;
 			snap.websocketApi = true; // Always registered — see Step 2/8 above.
 			snap.adjustmentLayerSource = mod.adjustmentLayerSource;
+			snap.placeholderSource = mod.placeholderSource;
 			// Enhancement values are committed in OnOBSFinishedLoading where
 			// they are actually applied; carry forward the previous snapshot
 			// values here so we don't briefly clear them.

@@ -1,3 +1,9 @@
+# StreamUP v3.1.0
+
+## New Features
+- **Placeholder** A new source you can turn into any other. Pick a picture, a video, a camera, a web page, or something already in OBS from one menu, and it keeps its name, size, position, filters and animations. Swap back and your old settings are still there. While it's empty it tells you what goes there, but never while you're live or recording.
+- **Swap Placeholders From Streamer.bot** `SetPlaceholder` changes what a Placeholder shows and its settings in one request, so one action can turn your camera spot into a video and back again. `GetPlaceholder` tells you what it's showing. If something can't be shown, it says why and leaves everything as it was.
+
 # StreamUP v3.0.1
 
 ## New Features

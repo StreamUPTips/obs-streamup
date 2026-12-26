@@ -103,6 +103,7 @@ const std::vector<Entry> &Entries()
 
 		// Sources
 		mod("adjustment-layer", Group::Sources, "AdjustmentLayer", &MS::adjustmentLayerSource, false),
+		mod("placeholder", Group::Sources, "Placeholder", &MS::placeholderSource, false, "3.1.0"),
 		mod("scene-switch", Group::Sources, "SceneSwitch", &MS::sourceMenuSceneSwitch, true, "3.0.0"),
 
 		// Hotkeys & Control
@@ -295,7 +296,7 @@ void ShowMe(const QString &id)
 	} else if (id == "studio-mode") {
 		RaiseDock("transitionsDock");
 	} else {
-		// Sources dock parts (adjustment layer, scene switch, folders,
+		// Sources dock parts (adjustment layer, placeholder, scene switch, folders,
 		// guides) and the window tweaks: the Sources dock is where they show.
 		RaiseDock("sourcesDock");
 	}
@@ -363,35 +364,40 @@ QString GroupLabel(Group g)
 
 namespace {
 
-bool CountInScene(obs_scene_t *scene, bool &found);
+struct Search {
+	const char *id;
+	bool found;
+};
 
-bool ItemHasLayer(obs_scene_t *, obs_sceneitem_t *item, void *param)
+bool CountInScene(obs_scene_t *scene, Search &search);
+
+bool ItemMatches(obs_scene_t *, obs_sceneitem_t *item, void *param)
 {
-	bool &found = *static_cast<bool *>(param);
+	Search &search = *static_cast<Search *>(param);
 	obs_source_t *src = obs_sceneitem_get_source(item);
 	const char *uid = src ? obs_source_get_unversioned_id(src) : nullptr;
-	if (uid && strcmp(uid, "streamup_adjustment_layer") == 0) {
-		found = true;
+	if (uid && strcmp(uid, search.id) == 0) {
+		search.found = true;
 		return false;
 	}
 	if (obs_sceneitem_is_group(item))
-		CountInScene(obs_sceneitem_group_get_scene(item), found);
-	return !found;
+		CountInScene(obs_sceneitem_group_get_scene(item), search);
+	return !search.found;
 }
 
-bool CountInScene(obs_scene_t *scene, bool &found)
+bool CountInScene(obs_scene_t *scene, Search &search)
 {
 	if (scene)
-		obs_scene_enum_items(scene, ItemHasLayer, &found);
-	return found;
+		obs_scene_enum_items(scene, ItemMatches, &search);
+	return search.found;
 }
 
 } // namespace
 
-int AdjustmentLayerSceneCount()
+int SceneCountUsing(const char *sourceId)
 {
 	// Every scene on every canvas, groups included. A scene counts once
-	// however many layers it holds.
+	// however many of them it holds.
 	std::set<obs_source_t *> seen;
 	int count = 0;
 	auto visit = [&](obs_source_t *source) {
@@ -400,8 +406,8 @@ int AdjustmentLayerSceneCount()
 		if (!source || seen.count(source) || obs_source_is_group(source))
 			return;
 		seen.insert(source);
-		bool found = false;
-		if (CountInScene(obs_scene_from_source(source), found))
+		Search search{sourceId, false};
+		if (CountInScene(obs_scene_from_source(source), search))
 			++count;
 	};
 

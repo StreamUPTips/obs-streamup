@@ -96,6 +96,7 @@ const TypeMapping kTypeMap[] = {
 	{"streamfx-*", "StreamFX", "https://github.com/Xaymar/obs-StreamFX"},
 	{"obs-stream-effects-*", "StreamFX", "https://github.com/Xaymar/obs-StreamFX"},
 	{"streamup_adjustment_layer", "StreamUP", "https://streamup.tips/plugin"},
+	{"streamup_placeholder", "StreamUP", "https://streamup.tips/plugin"},
 	{"streamup_protext_*", "StreamUP ProText", "https://streamup.tips/"},
 	{"streamup_bbcode_*", "StreamUP ProText", "https://streamup.tips/"},
 	{"streamup_chat", "StreamUP Chat", "https://streamup.tips/"},

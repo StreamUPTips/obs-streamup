@@ -142,6 +142,7 @@ static void LoadModuleSettings(obs_data_t *data, ModuleSettings &out)
     out.themeEnhancements = StreamUP::OBSDataHelpers::GetBoolWithDefault(modulesData, "theme_enhancements", true);
     out.websocketApi = StreamUP::OBSDataHelpers::GetBoolWithDefault(modulesData, "websocket_api", true);
     out.adjustmentLayerSource = StreamUP::OBSDataHelpers::GetBoolWithDefault(modulesData, "adjustment_layer_source", true);
+    out.placeholderSource = StreamUP::OBSDataHelpers::GetBoolWithDefault(modulesData, "placeholder_source", true);
 
     obs_data_release(modulesData);
 }
@@ -162,6 +163,7 @@ static void SaveModuleSettings(obs_data_t *data, const ModuleSettings &in)
     obs_data_set_bool(modulesData, "theme_enhancements", in.themeEnhancements);
     obs_data_set_bool(modulesData, "websocket_api", in.websocketApi);
     obs_data_set_bool(modulesData, "adjustment_layer_source", in.adjustmentLayerSource);
+    obs_data_set_bool(modulesData, "placeholder_source", in.placeholderSource);
     obs_data_set_obj(data, "modules", modulesData);
     obs_data_release(modulesData);
 }
@@ -2416,6 +2418,7 @@ AppliedModuleSnapshot GetAppliedModuleSnapshot()
 		snap.themeEnhancements = StreamUP::OBSDataHelpers::GetBoolWithDefault(appliedData, "theme_enhancements", true);
 		snap.websocketApi = StreamUP::OBSDataHelpers::GetBoolWithDefault(appliedData, "websocket_api", true);
 		snap.adjustmentLayerSource = StreamUP::OBSDataHelpers::GetBoolWithDefault(appliedData, "adjustment_layer_source", true);
+		snap.placeholderSource = StreamUP::OBSDataHelpers::GetBoolWithDefault(appliedData, "placeholder_source", true);
 		obs_data_release(appliedData);
 	}
 
@@ -2439,6 +2442,7 @@ void CommitAppliedModuleSnapshot(const AppliedModuleSnapshot &snapshot)
 	obs_data_set_bool(appliedData, "theme_enhancements", snapshot.themeEnhancements);
 	obs_data_set_bool(appliedData, "websocket_api", snapshot.websocketApi);
 	obs_data_set_bool(appliedData, "adjustment_layer_source", snapshot.adjustmentLayerSource);
+	obs_data_set_bool(appliedData, "placeholder_source", snapshot.placeholderSource);
 	obs_data_set_obj(data, "applied_modules", appliedData);
 	obs_data_release(appliedData);
 

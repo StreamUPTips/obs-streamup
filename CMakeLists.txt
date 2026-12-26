@@ -161,10 +161,12 @@ target_sources(${PROJECT_NAME} PRIVATE
   utilities/obs-data-helpers.hpp
   utilities/obs-data-helpers.cpp)
 
-# Sources module files (Adjustment Layer)
+# Sources module files (Adjustment Layer, Placeholder)
 target_sources(${PROJECT_NAME} PRIVATE
   sources/adjustment-layer.hpp
-  sources/adjustment-layer.cpp)
+  sources/adjustment-layer.cpp
+  sources/placeholder.hpp
+  sources/placeholder.cpp)
 
 # UI module files
 target_sources(${PROJECT_NAME} PRIVATE
@@ -356,7 +358,9 @@ source_group("Utilities" FILES
 
 source_group("Sources" FILES
   sources/adjustment-layer.hpp
-  sources/adjustment-layer.cpp)
+  sources/adjustment-layer.cpp
+  sources/placeholder.hpp
+  sources/placeholder.cpp)
 
 source_group("UI" FILES
   ui/hotkey-manager.hpp

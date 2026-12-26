@@ -16,13 +16,14 @@ Built for [StreamUP](https://streamup.tips) products but genuinely useful even i
 6. [StreamUP Dock](#streamup-dock)
 7. [Backup and Restore](#backup-and-restore)
 8. [Adjustment Layer Source](#adjustment-layer-source)
-9. [Source and Scene Tools](#source-and-scene-tools)
-10. [Hotkeys](#hotkeys)
-11. [WebSocket API](#websocket-api)
-12. [Mixer, Studio Mode, and Theme Enhancements](#mixer-studio-mode-and-theme-enhancements)
-13. [Welcome Screen, About, Patch Notes](#welcome-screen-about-patch-notes)
-14. [Build](#build)
-15. [Support](#support)
+9. [Placeholder Source](#placeholder-source)
+10. [Source and Scene Tools](#source-and-scene-tools)
+11. [Hotkeys](#hotkeys)
+12. [WebSocket API](#websocket-api)
+13. [Mixer, Studio Mode, and Theme Enhancements](#mixer-studio-mode-and-theme-enhancements)
+14. [Welcome Screen, About, Patch Notes](#welcome-screen-about-patch-notes)
+15. [Build](#build)
+16. [Support](#support)
 
 ---
 
@@ -259,6 +260,17 @@ A new source type that applies filters to everything beneath it in your scene. N
 
 ---
 
+## Placeholder Source
+
+A source you can turn into any other. Its name, size, position, filters and animations stay the same when you swap what's inside.
+
+- **Show.** Choose any kind of source and its normal settings appear underneath, or choose something already in OBS, scenes included.
+- **Width, Height and Fit.** The size never changes when you swap. Fill the space, show all of it, or stretch.
+- **Play its sound here.** The sound comes through this source, with its own slider in the mixer.
+- **Text when empty.** Says what goes there. It never shows while you are live or recording.
+
+---
+
 ## Source and Scene Tools
 
 Fire these from the menu, the dock, the toolbar, a hotkey, or the WebSocket API. Same functions, whichever way you prefer.
@@ -329,6 +341,20 @@ Over 30 vendor commands under the `streamup` namespace. Use them from Streamer.B
 - `GetDeinterlacing` and `SetDeinterlacing` (disable, discard, retro, blend, blend 2x, linear, linear 2x, yadif, yadif 2x)
 - `GetScaleFiltering` and `SetScaleFiltering` (disable, point, bicubic, bilinear, lanczos, area)
 - `GetDownmixMono` and `SetDownmixMono`
+
+### Placeholder
+- `SetPlaceholder`. Change what a Placeholder shows and its settings in one go. `sourceName` is the Placeholder. Everything else is optional, and whatever you leave out stays as it is.
+  - `show`: `image`, `video`, `camera`, `browser`, `text`, `color`, or any OBS source type. Leave it empty (`""`) to clear it.
+  - `existing`: the name of a source or scene you already have, instead of `show`.
+  - `settings`: settings for what's inside, the same ones that source normally uses.
+  - `width`, `height`, `fit` (`auto`, `fill`, `inside`, `stretch`), `sound` (`true` or `false`), `label`.
+- `GetPlaceholder`. What a Placeholder is showing, its settings, and `problem` if it can't show it.
+
+```json
+{ "sourceName": "Guest", "show": "video", "settings": { "local_file": "C:/Videos/intro.mp4" } }
+```
+
+If a request can't work, nothing changes and `error` says why.
 
 ### UI interaction
 - `OpenSourceProperties`

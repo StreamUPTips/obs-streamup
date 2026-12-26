@@ -85,6 +85,8 @@ static const QList<WebSocketCommand> websocketCommands = {
 	{"SetScaleFiltering", "WebSocket.Command.SetScaleFiltering.Description", "WebSocket.Category.SourceProperties", false},
 	{"GetDownmixMono", "WebSocket.Command.GetDownmixMono.Description", "WebSocket.Category.SourceProperties", false},
 	{"SetDownmixMono", "WebSocket.Command.SetDownmixMono.Description", "WebSocket.Category.SourceProperties", false},
+	{"SetPlaceholder", "WebSocket.Command.SetPlaceholder.Description", "WebSocket.Category.SourceProperties", false},
+	{"GetPlaceholder", "WebSocket.Command.GetPlaceholder.Description", "WebSocket.Category.SourceProperties", false},
 
 	// File Management
 	{"GetRecordingOutputPath", "WebSocket.Command.GetRecordingOutputPath.Description", "WebSocket.Category.FileManagement",

@@ -55,8 +55,8 @@ bool ThemeActive();
 // existed, last ran the setup wizard in). Empty for a new user.
 QString LastSeenVersion();
 
-// Scenes, on any canvas, holding an Adjustment Layer.
-int AdjustmentLayerSceneCount();
+// Scenes, on any canvas, holding a source of this type.
+int SceneCountUsing(const char *sourceId);
 
 // Parts added since the user last opened the Features page.
 QStringList NewSince(const QString &lastSeenVersion);
