@@ -52,6 +52,8 @@ static constexpr const char *SHOW_EXISTING = "existing";
 
 static constexpr uint64_t POLL_NS = 250000000ULL;    // slow checks: 4 a second
 static constexpr uint64_t QUIET_NS = 30000000ULL;    // let a burst of requests finish
+static constexpr uint64_t LATE_NS = 2000000000ULL;    // past this OBS times sound by the picture (MAX_TS_VAR)
+static constexpr uint64_t LATE_OVER_NS = 1500000000ULL;
 static constexpr uint64_t QUIET_MAX_NS = 200000000ULL;
 static constexpr uint64_t SETTLE_NS = 700000000ULL;  // wait for typing to stop
 
@@ -63,8 +65,9 @@ enum class Fit { Auto, Inside, Fill, Stretch };
 struct Child {
 	OBSSource own;
 	OBSWeakSource existing;
-	OBSSource tap; // stands in for a scene, to pick up its mixed sound
+	OBSSource tap; // sits in front of a scene or video, to pick up its mixed sound
 	bool audio = false;
+	bool mixes = false; // a scene: no sound of its own, only a mix
 	bool text = false;
 
 	OBSSource get() const
@@ -122,7 +125,10 @@ struct Holder {
 	bool audioActive = true;
 	gs_texrender_t *render = nullptr;
 
-	// audio callback only
+	std::atomic<bool> canTap{false};
+	std::atomic<bool> late{false}; // the sound comes from the tap for now
+
+	std::mutex soundMutex; // sound can come from the shown source or from the tap
 	std::vector<float> scaled[MAX_AV_PLANES];
 };
 
@@ -130,6 +136,8 @@ struct Tap {
 	obs_source_t *source = nullptr;
 	OBSWeakSourceAutoRelease scene;
 	Holder *holder = nullptr;
+	bool mixes = false;
+	bool own = false;
 };
 
 static const char *T(const char *key)
@@ -427,6 +435,7 @@ static void SendSound(Holder *h, const uint8_t *const *planes, uint32_t frames, 
 	if (!info || !frames || !timestamp)
 		return;
 
+	std::lock_guard<std::mutex> lock(h->soundMutex);
 	obs_source_audio out = {};
 	const size_t channels = std::min<size_t>(audio_output_get_channels(audio), MAX_AV_PLANES);
 	for (size_t ch = 0; ch < channels; ch++) {
@@ -457,13 +466,27 @@ static void ChildSound(void *data, obs_source_t *child, const audio_data *audio,
 	auto *h = static_cast<Holder *>(data);
 	if (!h->sound)
 		return;
+
+	// After a freeze, or with a camera that has its own clock, OBS lines a
+	// source's sound up with its picture. These times do not have that in
+	// them, so take the sound from the tap until they are right again.
+	const uint64_t now = os_gettime_ns();
+	const uint64_t off = now > audio->timestamp ? now - audio->timestamp : audio->timestamp - now;
+	const bool late = off >= (h->late ? LATE_OVER_NS : LATE_NS) && h->canTap &&
+			  obs_source_get_audio_mixers(child) != 0 &&
+			  obs_source_get_monitoring_type(child) != OBS_MONITORING_TYPE_MONITOR_ONLY;
+	h->late = late;
+	if (late)
+		return;
+
 	const bool quiet = muted || h->playedElsewhere;
 	SendSound(h, audio->data, audio->frames, audio->timestamp, quiet ? 0.0f : obs_source_get_volume(child));
 }
 
 // Scenes have no sound of their own, only a mix that OBS makes as it goes. The
 // tap sits between the holder and the scene so OBS calls it straight after that
-// mix is ready and before the holder is asked for its sound.
+// mix is ready and before the holder is asked for its sound. Videos and cameras
+// have one too, for when their own times cannot be used (see ChildSound).
 static const char *TapName(void *)
 {
 	return "StreamUP Placeholder Sound";
@@ -485,9 +508,11 @@ static bool TapAudio(void *data, uint64_t *, obs_source_audio_mix *, uint32_t mi
 {
 	auto *tap = static_cast<Tap *>(data);
 	OBSSourceAutoRelease scene = obs_weak_source_get_source(tap->scene);
-	if (!scene || !tap->holder || !tap->holder->sound || obs_source_audio_pending(scene))
+	if (!scene || !tap->holder || obs_source_audio_pending(scene))
 		return false;
 	const uint64_t timestamp = obs_source_get_audio_timestamp(scene);
+	if (!tap->mixes)
+		mixers &= obs_source_get_audio_mixers(scene);
 	if (!timestamp || !mixers)
 		return false;
 
@@ -501,7 +526,20 @@ static bool TapAudio(void *data, uint64_t *, obs_source_audio_mix *, uint32_t mi
 	const uint8_t *planes[MAX_AV_PLANES] = {};
 	for (size_t ch = 0; ch < MAX_AUDIO_CHANNELS && ch < MAX_AV_PLANES; ch++)
 		planes[ch] = reinterpret_cast<const uint8_t *>(sound.output[mix].data[ch]);
-	SendSound(tap->holder, planes, AUDIO_OUTPUT_FRAMES, timestamp, tap->holder->playedElsewhere ? 0.0f : 1.0f);
+	if (tap->holder->sound && (tap->mixes || tap->holder->late))
+		SendSound(tap->holder, planes, AUDIO_OUTPUT_FRAMES, timestamp,
+			  tap->holder->playedElsewhere ? 0.0f : 1.0f);
+	if (tap->own) {
+		// Its sound goes out through the holder, so it must never be
+		// heard a second time when the holder is on screen twice.
+		const size_t channels = audio_output_get_channels(obs_get_audio());
+		for (auto &track : sound.output) {
+			for (size_t ch = 0; ch < channels; ch++) {
+				if (track.data[ch])
+					memset(track.data[ch], 0, AUDIO_OUTPUT_FRAMES * sizeof(float));
+			}
+		}
+	}
 	return false; // the sound has gone to the holder, the tap has none itself
 }
 
@@ -621,7 +659,7 @@ static void Connect(Holder *h, const Child &child, obs_source_t *source, bool on
 		wire(signals, "update", OnChildUpdate, h);
 	wire(signals, "media_started", OnMediaStarted, h);
 	wire(signals, "media_ended", OnMediaEnded, h);
-	if (child.audio && !child.tap) {
+	if (child.audio && !child.mixes) {
 		if (on)
 			obs_source_add_audio_capture_callback(source, ChildSound, h);
 		else
@@ -639,6 +677,8 @@ static void SetChild(Holder *h, Child next)
 	}
 	h->seen = false;
 	h->playedElsewhere = false;
+	h->late = false;
+	h->canTap = next.tap && !next.mixes;
 
 	// An existing source may be on its way out, but still needs unhooking.
 	OBSSourceAutoRelease gone = old.existing ? obs_weak_source_get_source(old.existing) : nullptr;
@@ -659,6 +699,24 @@ static bool IsText(const char *id)
 	return HasPrefix(id, "text_") || HasPrefix(id, "streamup_protext") || HasPrefix(id, "streamup_bbcode");
 }
 
+static void AddTap(Holder *h, Child &child, obs_source_t *source)
+{
+	OBSSourceAutoRelease tap = obs_source_create_private(TAP_ID, "StreamUP Placeholder Sound", nullptr);
+	auto *t = static_cast<Tap *>(obs_obj_get_data(tap));
+	if (!t)
+		return;
+	t->scene = obs_source_get_weak_source(source);
+	t->mixes = child.mixes;
+	t->own = child.own != nullptr;
+	t->holder = h;
+	child.tap = tap.Get();
+}
+
+static bool HasTimedSound(uint32_t flags)
+{
+	return (flags & OBS_SOURCE_AUDIO) && (flags & OBS_SOURCE_ASYNC);
+}
+
 // Returns an empty string, or why it cannot be shown.
 static std::string ShowNew(Holder *h, const std::string &id, obs_data_t *settings)
 {
@@ -675,12 +733,16 @@ static std::string ShowNew(Holder *h, const std::string &id, obs_data_t *setting
 	}
 	Child next;
 	next.own = made.Get();
-	next.audio = (obs_source_get_output_flags(made) & OBS_SOURCE_AUDIO) != 0;
+	const uint32_t flags = obs_source_get_output_flags(made);
+	next.audio = (flags & OBS_SOURCE_AUDIO) != 0;
 	next.text = IsText(id.c_str());
+	if (HasTimedSound(flags))
+		AddTap(h, next, made);
 	// Its sound goes out through the holder. On no tracks itself, it can
-	// never be heard a second time.
-	obs_source_set_audio_mixers(made, 0);
-	obs_source_add_active_child(h->source, made);
+	// never be heard a second time. The tap needs tracks to listen to, and
+	// empties them again.
+	obs_source_set_audio_mixers(made, next.tap ? (1u << MAX_AUDIO_MIXES) - 1 : 0);
+	obs_source_add_active_child(h->source, next.tap ? next.tap.Get() : made.Get());
 	SetChild(h, next);
 	return {};
 }
@@ -699,20 +761,12 @@ static std::string ShowExisting(Holder *h, const std::string &name, bool &missin
 	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(source);
 	next.existing = weak.Get();
 	const uint32_t flags = obs_source_get_output_flags(source);
-	const bool mixes = (flags & OBS_SOURCE_COMPOSITE) != 0;
-	next.audio = mixes || (flags & OBS_SOURCE_AUDIO) != 0;
+	next.mixes = (flags & OBS_SOURCE_COMPOSITE) != 0;
+	next.audio = next.mixes || (flags & OBS_SOURCE_AUDIO) != 0;
 	next.text = IsText(obs_source_get_unversioned_id(source));
-	obs_source_t *node = source;
-	OBSSourceAutoRelease tap;
-	if (mixes && source != h->source) {
-		tap = obs_source_create_private(TAP_ID, "StreamUP Placeholder Sound", nullptr);
-		if (auto *t = static_cast<Tap *>(obs_obj_get_data(tap))) {
-			t->scene = obs_source_get_weak_source(source);
-			t->holder = h;
-			next.tap = tap.Get();
-			node = tap;
-		}
-	}
+	if ((next.mixes || HasTimedSound(flags)) && source != h->source)
+		AddTap(h, next, source);
+	obs_source_t *node = next.tap ? next.tap.Get() : source.Get();
 	if (node == h->source || !obs_source_add_active_child(h->source, node)) {
 		SetChild(h, {});
 		return Fill(T("Placeholder.Problem.Loop"), name);
@@ -1038,7 +1092,7 @@ static void VideoTick(void *data, float)
 		any = h->child.any();
 		audio = h->child.audio;
 		own = h->child.own != nullptr;
-		mixes = h->child.tap != nullptr;
+		mixes = h->child.mixes;
 		child = h->child.get();
 	}
 
