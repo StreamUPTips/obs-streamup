@@ -213,7 +213,6 @@ std::string SearchStringInFile(const char *path, const char *search)
 	return "";
 }
 
-// GetInstalledPlugins removed - use StreamUP::PluginManager::GetInstalledPlugins() instead
 
 //-------------------- HELPER FUNCTIONS--------------------
 

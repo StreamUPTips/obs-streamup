@@ -69,6 +69,25 @@ DockId GenerateDockId(QDockWidget* dock);
 bool IsMultiDockContainer(QDockWidget* dock);
 
 /**
+ * @brief The MultiDock's own dock that holds this one, or nullptr when the
+ *        dock sits in OBS's main window.
+ */
+QDockWidget* OuterDockOf(const QWidget* dock);
+
+/**
+ * @brief Put a dock on screen, opening the MultiDock it lives in first.
+ *        Showing only the dock itself does nothing while its MultiDock is
+ *        closed, yet the Docks menu ticks it as open.
+ */
+void RevealDock(QDockWidget* dock);
+
+/**
+ * @brief Give a floating MultiDock a usable size, centred over OBS, when it is
+ *        too small to see. One that has never been on screen has no real size.
+ */
+void EnsureUsableSize(QDockWidget* outer);
+
+/**
  * @brief List the dock object names referenced by a saved QMainWindow state
  *
  * QMainWindow::restoreState() keeps an entry for every dock name in the saved

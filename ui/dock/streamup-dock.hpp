@@ -55,11 +55,15 @@ private:
 	VideoCapturePopup *videoCapturePopup;
 	std::atomic<bool> isProcessing;
 	std::atomic<bool> m_sceneCollectionChanging{false};
+	std::atomic<bool> m_iconsQueued{false};
+	std::atomic<bool> m_visibilityQueued{false};
 	obs_source_t *m_connectedScene = nullptr;
 
 	void applyFileIconToButton(QPushButton *button, const QString &filePath);
 	Q_INVOKABLE void updateButtonIcons();
 	Q_INVOKABLE void updateVisibilityButtonIcon();
+	void queueButtonIcons();
+	void queueVisibilityIcon();
 
 	void setupObsSignals();
 	void connectSceneSignals();

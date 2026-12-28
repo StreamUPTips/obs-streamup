@@ -5,6 +5,7 @@
 #include <streamup/ui/window-chrome.hpp>
 #include <streamup/ui/pill-button.hpp>
 #include "../ui-helpers.hpp"
+#include "../../multidock/multidock_utils.hpp"
 #include "../settings-manager.hpp"
 #include <streamup/debug-logger.hpp>
 #include "../../utilities/obs-data-helpers.hpp"
@@ -31,6 +32,7 @@
 #include <QPointer>
 #include <QPainter>
 #include <QPixmap>
+#include <unordered_map>
 #include <QIcon>
 #include <QFileInfo>
 #include <QFileDialog>
@@ -681,6 +683,25 @@ SceneOrganiserDock::SceneOrganiserDock(CanvasType canvasType, QWidget *parent)
     m_saveTimer->setInterval(300); // Save 300ms after last change for responsive saving
     connect(m_saveTimer, &QTimer::timeout, this, &SceneOrganiserDock::SaveConfiguration);
 
+    m_recentSaveTimer = new QTimer(this);
+    m_recentSaveTimer->setSingleShot(true);
+    m_recentSaveTimer->setInterval(300);
+    connect(m_recentSaveTimer, &QTimer::timeout, this, &SceneOrganiserDock::saveRecentScenes);
+
+    m_refreshTimer = new QTimer(this);
+    m_refreshTimer->setSingleShot(true);
+    m_refreshTimer->setInterval(50);
+    connect(m_refreshTimer, &QTimer::timeout, this, [this]() {
+        // A collection switch may have started since this was queued.
+        if (m_initialLoadComplete)
+            refreshSceneList();
+    });
+
+
+    // OBS writes the collection, with its copy of this layout, before it tells
+    // plugins it is closing. See eventFilter().
+    if (auto *mainWindow = static_cast<QWidget *>(obs_frontend_get_main_window()))
+        mainWindow->installEventFilter(this);
 
     // Load configuration after setup
     QTimer::singleShot(100, this, &SceneOrganiserDock::LoadConfiguration);
@@ -1459,9 +1480,7 @@ void SceneOrganiserDock::OnCanvasSourceAdded(void *data, calldata_t *)
 {
     auto *dock = static_cast<SceneOrganiserDock *>(data);
     QMetaObject::invokeMethod(dock, [dock]() {
-        if (!dock->m_initialLoadComplete)
-            return;
-        dock->refreshSceneList();
+        dock->queueSceneListRefresh();
     }, Qt::QueuedConnection);
 }
 
@@ -1469,9 +1488,7 @@ void SceneOrganiserDock::OnCanvasSourceRemoved(void *data, calldata_t *)
 {
     auto *dock = static_cast<SceneOrganiserDock *>(data);
     QMetaObject::invokeMethod(dock, [dock]() {
-        if (!dock->m_initialLoadComplete)
-            return;
-        dock->refreshSceneList();
+        dock->queueSceneListRefresh();
     }, Qt::QueuedConnection);
 }
 
@@ -1568,9 +1585,7 @@ void SceneOrganiserDock::OnCanvasSourceRenamed(void *data, calldata_t *)
 {
     auto *dock = static_cast<SceneOrganiserDock *>(data);
     QMetaObject::invokeMethod(dock, [dock]() {
-        if (!dock->m_initialLoadComplete)
-            return;
-        dock->refreshSceneList();
+        dock->queueSceneListRefresh();
     }, Qt::QueuedConnection);
 }
 
@@ -1615,13 +1630,23 @@ void SceneOrganiserDock::setupSearchBar()
     StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Search", "Search bar initialized");
 }
 
+// Installing a product can add dozens of scenes at once. The first change starts
+// the clock and the rest of the burst shares its rebuild. The timer is not
+// restarted, so a steady stream of changes still shows up as it happens.
+void SceneOrganiserDock::queueSceneListRefresh()
+{
+    if (m_initialLoadComplete && !m_refreshTimer->isActive()) {
+        m_refreshTimer->start();
+    }
+}
+
 void SceneOrganiserDock::refreshSceneList()
 {
+    // Sorts and queues a save on its way out, through modelChanged.
     m_model->updateTree();
     updateActiveSceneHighlight();
     updateHiddenScenesStyling();
     applySceneVisibility();
-    applySortingIfEnabled();
     updateExpandCollapseButtonState();
 }
 
@@ -1766,9 +1791,11 @@ void SceneOrganiserDock::applySortingIfEnabled()
     // switch and on the way through the initial load. Persisting from there
     // writes a tree that is still being assembled, so leave the file alone
     // until the dock says its load is finished; the model refuses such a save
-    // as well, and this keeps it from being attempted at all.
+    // as well, and this keeps it from being attempted at all. The save is
+    // queued because this runs on every scene list change, and each one
+    // rereads, backs up and rewrites the whole file.
     if (m_initialLoadComplete) {
-        m_model->saveSceneTree();
+        m_saveTimer->start();
     }
 }
 
@@ -4007,6 +4034,10 @@ void SceneOrganiserDock::activateSceneItem(QStandardItem *item)
 // hidden scenes, which are not switchable from this dock.
 void SceneOrganiserDock::activateFirstSearchMatch()
 {
+    if (!StreamUP::SettingsManager::GetCurrentSettings().sceneOrganiserEnterGoesLive) {
+        return;
+    }
+
     // On a tab, the first row still showing is the one to go live with.
     if (m_currentKind != QuickTabKind::Scenes) {
         if (m_quickProxy && m_quickProxy->rowCount() > 0) {
@@ -4069,10 +4100,7 @@ void SceneOrganiserDock::FocusSearchBox(CanvasType canvasType)
             continue;
         }
 
-        if (QWidget *dockWidget = dock->parentWidget()) {
-            dockWidget->raise();
-            dockWidget->show();
-        }
+        StreamUP::MultiDock::RevealDock(qobject_cast<QDockWidget *>(dock->parentWidget()));
         dock->m_searchEdit->setFocus(Qt::ShortcutFocusReason);
         dock->m_searchEdit->selectAll();
         return;
@@ -4206,11 +4234,7 @@ void SceneOrganiserDock::onFrontendEvent(enum obs_frontend_event event, void *pr
         if (!dock->m_initialLoadComplete)
             break;
         StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Event", "Scene list changed event received");
-        QTimer::singleShot(50, dock, [dock]() {
-            if (!dock->m_initialLoadComplete)
-                return;
-            dock->refreshSceneList();
-        });
+        dock->queueSceneListRefresh();
         break;
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
         // Save current scene tree and settings before switching (only if initial load completed)
@@ -5810,6 +5834,15 @@ void SceneTreeModel::updateTree(const QModelIndex &selectedIndex)
 
     source_map_t new_scene_tree;
 
+    // Which item each scene already has. Compared by the scenes themselves:
+    // different weak references can point to the same one.
+    std::unordered_map<obs_source_t *, source_map_t::iterator> known;
+    for (auto it = m_scenesInTree.begin(); it != m_scenesInTree.end(); ++it) {
+        OBSSourceAutoRelease existing = obs_weak_source_get_source(it->first);
+        if (existing)
+            known.emplace(existing.Get(), it);
+    }
+
     StreamUP::DebugLogger::LogDebug("SceneOrganiser", "UpdateTree",
         QString("Processing %1 scenes from OBS").arg(scene_list.size()).toUtf8().constData());
 
@@ -5822,21 +5855,13 @@ void SceneTreeModel::updateTree(const QModelIndex &selectedIndex)
 
         if (!isManagedScene(source)) continue;
 
-        obs_weak_source_t *weak = obs_source_get_weak_source(source);
+        OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(source);
         source_map_t::iterator scene_it;
 
-        // Check if scene already in tree by comparing actual sources, not weak pointers
-        // Different weak references can point to the same source
         scene_it = m_scenesInTree.end();
-        for (auto it = m_scenesInTree.begin(); it != m_scenesInTree.end(); ++it) {
-            obs_source_t *existing_source = obs_weak_source_get_source(it->first);
-            bool same_source = (existing_source == source);
-            obs_source_release(existing_source);
-
-            if (same_source) {
-                scene_it = it;
-                break;
-            }
+        if (auto found = known.find(source); found != known.end()) {
+            scene_it = found->second;
+            known.erase(found);
         }
 
         if (scene_it != m_scenesInTree.end()) {
@@ -5844,10 +5869,9 @@ void SceneTreeModel::updateTree(const QModelIndex &selectedIndex)
             auto new_scene_it = new_scene_tree.emplace(scene_it->first, scene_it->second).first;
             m_scenesInTree.erase(scene_it);
             scene_it = new_scene_it;
-            obs_weak_source_release(weak); // Release the duplicate weak reference
         } else {
             // Add new scene
-            scene_it = new_scene_tree.emplace(weak, nullptr).first;
+            scene_it = new_scene_tree.emplace(weak.Get(), nullptr).first;
         }
 
         if (!scene_it->second) {
@@ -5896,8 +5920,6 @@ void SceneTreeModel::updateTree(const QModelIndex &selectedIndex)
             StreamUP::DebugLogger::LogDebug("SceneOrganiser", "UpdateTree",
                 QString("Removed scene: %1").arg(sceneName).toUtf8().constData());
         }
-        // Release the weak source reference
-        obs_weak_source_release(old_scene.first);
     }
 
     // Update our scene tree
@@ -6067,12 +6089,8 @@ bool SceneTreeModel::isManagedScene(obs_source_t *source)
 
 void SceneTreeModel::cleanupSceneTree()
 {
-    // Clear the model first - this will trigger SceneTreeItem destructors
-    // which will release their own weak source references
     clear();
     setupRootItem();
-
-    // Clear the tracking map (weak sources already released by item destructors)
     m_scenesInTree.clear();
 }
 
@@ -6430,13 +6448,8 @@ bool SceneTreeModel::migrateCurrentCollection()
 
 void SceneTreeModel::removeSceneFromTracking(obs_weak_source_t *weak_source)
 {
-    auto it = m_scenesInTree.find(weak_source);
-    if (it != m_scenesInTree.end()) {
-        m_scenesInTree.erase(it);
-        // Note: Don't release weak_source here - it will be released by the SceneTreeItem destructor
-
-        StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Cleanup",
-            "Removed scene from tracking (weak reference managed by item)");
+    if (m_scenesInTree.erase(weak_source)) {
+        StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Cleanup", "Removed scene from tracking");
     }
 }
 
@@ -6579,7 +6592,7 @@ void SceneTreeModel::loadFolderArray(obs_data_array_t *folder_array, QStandardIt
             // Find the actual scene source
             obs_source_t *source = Canvas::FindScene(m_canvasType, name);
             if (source) {
-                obs_weak_source_t *weak = obs_source_get_weak_source(source);
+                OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(source);
                 QStandardItem *sceneItem = new SceneTreeItem(itemName, weak);
                 parent.appendRow(sceneItem);
 
@@ -6609,7 +6622,7 @@ void SceneTreeModel::loadFolderArray(obs_data_array_t *folder_array, QStandardIt
                 }
 
                 // Add to our tracking map
-                m_scenesInTree[weak] = sceneItem;
+                m_scenesInTree[weak.Get()] = sceneItem;
 
                 obs_source_release(source);
 
@@ -6979,10 +6992,12 @@ void SceneTreeView::keyPressEvent(QKeyEvent *event)
         event->accept();
         return;
     } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-        // Enter/Return activates the selected scene (go live / transition).
+        // Enter/Return activates the selected scene (go live / transition),
+        // unless the user has switched that off.
         // Arrow keys are intentionally NOT intercepted below so they keep
         // moving the selection (preview) only, without switching program.
-        dock->triggerActivateSelectedScene();
+        if (StreamUP::SettingsManager::GetCurrentSettings().sceneOrganiserEnterGoesLive)
+            dock->triggerActivateSelectedScene();
         event->accept();
         return;
     }
@@ -9130,7 +9145,40 @@ void SceneOrganiserDock::noteRecentScene(const QString &sceneName)
     }
 
     refreshQuickList();
-    m_saveTimer->start();
+    m_recentSaveTimer->start();
+}
+
+// Finish a save that is still waiting, so the collection gets it too.
+bool SceneOrganiserDock::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Close && watched == obs_frontend_get_main_window() && m_initialLoadComplete &&
+        (m_saveTimer->isActive() || m_recentSaveTimer->isActive())) {
+        m_saveTimer->stop();
+        m_recentSaveTimer->stop();
+        SaveConfiguration();
+    }
+    return QFrame::eventFilter(watched, event);
+}
+
+// Every scene switch lands here, so it writes the one small file that holds the
+// Recent list and leaves the scene tree and its backup alone.
+void SceneOrganiserDock::saveRecentScenes()
+{
+    // A full save already on its way includes this file.
+    if (!m_initialLoadComplete || m_saveTimer->isActive()) {
+        return;
+    }
+
+    char *collection = obs_frontend_get_current_scene_collection();
+    char *configPath = obs_module_get_config_path(obs_current_module(), "scene_organiser_configs");
+    if (collection && configPath) {
+        const QString configDir = QString::fromUtf8(configPath);
+        if (QDir().mkpath(configDir)) {
+            saveQuickTabs(configDir, QString::fromUtf8(collection));
+        }
+    }
+    bfree(configPath);
+    bfree(collection);
 }
 
 void SceneOrganiserDock::onToggleFavouriteClicked()
@@ -9227,15 +9275,6 @@ SceneTreeItem::SceneTreeItem(const QString &sceneName, obs_weak_source_t *weak_s
     updateFromObs();
     // Set creation timestamp to current time
     setCreationTimestamp(QDateTime::currentMSecsSinceEpoch());
-}
-
-SceneTreeItem::~SceneTreeItem()
-{
-    // Release the weak source reference when this item is destroyed
-    if (m_weakSource) {
-        obs_weak_source_release(m_weakSource);
-        m_weakSource = nullptr;
-    }
 }
 
 void SceneTreeItem::setupSceneItem()

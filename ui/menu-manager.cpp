@@ -1,5 +1,6 @@
 #include "features-page.hpp"
 #include "menu-manager.hpp"
+#include "plugin-shortcuts.hpp"
 #include "notification-manager.hpp"
 #include <streamup/debug-logger.hpp>
 #include <obs.h>
@@ -38,6 +39,7 @@ namespace MenuManager {
 void InitializeMenu()
 {
     blog(LOG_DEBUG, "[StreamUP] InitializeMenu: Starting menu initialization");
+    StreamUP::PluginShortcuts::watchPresetChapters();
 
     blog(LOG_DEBUG, "[StreamUP] InitializeMenu: Creating QMenu");
     QMenu* menu = nullptr;

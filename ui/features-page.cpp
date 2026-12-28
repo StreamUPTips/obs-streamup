@@ -549,7 +549,7 @@ private:
 			add(T("Welcome.PickFeatures"), "primary", [this]() { openTools(); });
 		} else {
 			add(T("WhatsNew.Docs"), "neutral",
-			    []() { QDesktopServices::openUrl(QUrl("https://streamup.doras.click/docs")); });
+			    []() { QDesktopServices::openUrl(QUrl("https://docs.streamup.tips")); });
 			add(T("WhatsNew.SeeFeatures"), "neutral", [this]() { openTools(); });
 			add(T("UI.Button.Done"), "primary", [this]() { close(); });
 		}
@@ -731,18 +731,20 @@ void ShowAtStartup()
 		quiet = obs_data_get_bool(settings, "splash_disabled");
 		obs_data_release(settings);
 	}
-	const QString seen = ft::LastSeenVersion();
-	const bool newParts = !seen.isEmpty() && !ft::NewSince(seen).isEmpty();
-	if (condition != SC::Never)
-		StreamUP::SplashScreen::UpdateVersionTracking();
+	if (condition == SC::Never)
+		return;
+	StreamUP::SplashScreen::UpdateVersionTracking();
 
-	// One window, whatever the reason: a first install gets the welcome page,
-	// an update gets what's new, and either leads on to the features.
-	if (condition == SC::FirstInstall || seen.isEmpty()) {
+	// One window, once per version, whatever the reason: a first install gets
+	// the welcome page, an update gets what's new, and either leads on to the
+	// features. Never decided by whether Tools and tweaks has been opened: that
+	// brought a window back on every start until it was.
+	const QString seen = ft::LastSeenVersion();
+	if (condition == SC::FirstInstall) {
 		ShowOnUiThread(Mode::Welcome);
-	} else if (condition == SC::VersionUpdate && !quiet) {
+	} else if (!quiet) {
 		ShowOnUiThread(Mode::WhatsNew);
-	} else if (newParts) {
+	} else if (!ft::NewSince(seen).isEmpty()) {
 		StreamUP::SettingsManager::ShowSettingsDialog(StreamUP::SettingsManager::SettingsTabTools);
 	}
 }

@@ -1,5 +1,7 @@
 #include "placeholder.hpp"
+#include "source-icon.hpp"
 #include "version.h"
+#include "../ui/source-picker.hpp"
 
 #include <obs.h>
 #include <obs.hpp>
@@ -7,6 +9,10 @@
 #include <obs-frontend-api.h>
 #include <util/platform.h>
 #include <graphics/vec4.h>
+
+#include <QApplication>
+#include <QDialog>
+#include <QPointer>
 
 #include <algorithm>
 #include <atomic>
@@ -651,14 +657,14 @@ static void OnChildUpdate(void *data, calldata_t *)
 
 static void Connect(Holder *h, const Child &child, obs_source_t *source, bool on)
 {
-	signal_handler_t *signals = obs_source_get_signal_handler(source);
+	signal_handler_t *handler = obs_source_get_signal_handler(source);
 	auto wire = on ? signal_handler_connect : signal_handler_disconnect;
 	if (child.existing)
-		wire(signals, "rename", OnChildRename, h);
+		wire(handler, "rename", OnChildRename, h);
 	else
-		wire(signals, "update", OnChildUpdate, h);
-	wire(signals, "media_started", OnMediaStarted, h);
-	wire(signals, "media_ended", OnMediaEnded, h);
+		wire(handler, "update", OnChildUpdate, h);
+	wire(handler, "media_started", OnMediaStarted, h);
+	wire(handler, "media_ended", OnMediaEnded, h);
 	if (child.audio && !child.mixes) {
 		if (on)
 			obs_source_add_audio_capture_callback(source, ChildSound, h);
@@ -899,12 +905,14 @@ static void Sync(Holder *h, obs_data_t *live)
 	std::string label = obs_data_get_string(settings, S_LABEL);
 	if (!problem.empty())
 		label = problem;
+	const bool news = problem != h->problem;
 	h->problem = problem;
 	SetLabel(h, label + "\n" + std::to_string(h->width) + " \xC3\x97 " + std::to_string(h->height));
 
 	h->key = key;
-	if (changed) {
+	if (changed)
 		h->settle = false;
+	if (changed || news) {
 		// The open properties window has to show the new settings.
 		obs_source_update_properties(h->source);
 	}
@@ -1247,30 +1255,132 @@ static void AddTypes(obs_property_t *list)
 		obs_property_list_add_string(list, t.name.c_str(), t.id.c_str());
 }
 
-static void AddExisting(obs_property_t *list, Holder *h)
+static bool Contains(obs_source_t *source, obs_source_t *target)
 {
-	struct Ctx {
-		obs_source_t *self;
-		std::vector<std::string> names;
-	} ctx{h ? h->source : nullptr, {}};
+	struct Search {
+		obs_source_t *target;
+		bool found;
+	} search = {target, source == target};
+	obs_source_enum_full_tree(
+		source,
+		[](obs_source_t *, obs_source_t *child, void *param) {
+			auto *s = static_cast<Search *>(param);
+			s->found = s->found || child == s->target;
+		},
+		&search);
+	return search.found;
+}
+
+struct Existing {
+	std::string name, id;
+	bool scene, group;
+	bool loops; // it has this Placeholder inside it
+};
+
+// Everything already in OBS with a picture: scenes first, each by name.
+static std::vector<Existing> FindExisting(obs_source_t *self)
+{
+	// Looking inside a scene takes its lock, so not while OBS holds the one
+	// on its list of sources.
+	std::vector<OBSSource> found;
 	auto add = [](void *param, obs_source_t *source) {
-		auto *c = static_cast<Ctx *>(param);
-		const char *name = obs_source_get_name(source);
-		if (source != c->self && name && (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO))
-			c->names.emplace_back(name);
+		if ((obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) && obs_source_get_name(source))
+			static_cast<std::vector<OBSSource> *>(param)->emplace_back(source);
 		return true;
 	};
-	auto flush = [&](const char *format) {
-		std::sort(ctx.names.begin(), ctx.names.end());
-		for (const std::string &name : ctx.names)
-			obs_property_list_add_string(list, Fill(T(format), name).c_str(), name.c_str());
-		ctx.names.clear();
-	};
+	obs_enum_scenes(add, &found);
+	obs_enum_sources(add, &found);
+
+	std::vector<Existing> list;
+	for (const OBSSource &source : found) {
+		if (source == self)
+			continue;
+		list.push_back({obs_source_get_name(source), obs_source_get_id(source), obs_source_is_scene(source),
+				obs_source_is_group(source), self && Contains(source, self)});
+	}
+	std::sort(list.begin(), list.end(), [](const Existing &a, const Existing &b) {
+		return a.scene != b.scene ? a.scene : a.name < b.name;
+	});
+	return list;
+}
+
+static void AddExisting(obs_property_t *list, Holder *h, const std::string &current)
+{
 	obs_property_list_add_string(list, T("Placeholder.Existing.Choose"), "");
-	obs_enum_scenes(add, &ctx);
-	flush("Placeholder.Existing.Scene");
-	obs_enum_sources(add, &ctx);
-	flush("Placeholder.Existing.Source");
+	bool listed = current.empty();
+	for (const Existing &e : FindExisting(h ? h->source : nullptr)) {
+		std::string text = Fill(T(e.scene ? "Placeholder.Existing.Scene" : "Placeholder.Existing.Source"), e.name);
+		if (e.loops)
+			text += std::string(" (") + T("Placeholder.Existing.Loop") + ")";
+		const size_t at = obs_property_list_add_string(list, text.c_str(), e.name.c_str());
+		obs_property_list_item_disable(list, at, e.loops);
+		listed = listed || e.name == current;
+	}
+	// OBS forgets a choice that isn't in the list, and it may come back.
+	if (!listed)
+		obs_property_list_add_string(list, Fill(T("Placeholder.Existing.Missing"), current).c_str(),
+					     current.c_str());
+}
+
+// The same list in a window you can search. UI thread.
+static void OpenPicker(obs_source_t *source)
+{
+	static QPointer<QDialog> open;
+	if (open)
+		open->close();
+
+	SourcePicker::Options options;
+	options.title = QString::fromUtf8(T("Placeholder.Picker.Title"));
+	{
+		OBSDataAutoRelease settings = obs_source_get_settings(source);
+		options.current = QString::fromUtf8(obs_data_get_string(settings, S_EXISTING));
+	}
+	std::map<std::string, std::pair<QString, QIcon>> kinds;
+	for (const Existing &e : FindExisting(source)) {
+		auto &kind = kinds[e.scene ? "scene" : e.group ? "group" : e.id];
+		if (kind.second.isNull()) {
+			const char *type = obs_source_get_display_name(e.id.c_str());
+			kind = {e.scene || !type ? QString() : QString::fromUtf8(type),
+				SourcePicker::IconFor(e.id.c_str(), e.scene, e.group)};
+		}
+		SourcePicker::Item item;
+		item.name = QString::fromUtf8(e.name.c_str());
+		item.type = kind.first;
+		item.icon = kind.second;
+		item.scene = e.scene;
+		if (e.loops)
+			item.blocked = QString::fromUtf8(T("Placeholder.Existing.Loop"));
+		options.items.push_back(item);
+	}
+
+	QWidget *parent = QApplication::activeWindow();
+	if (!parent)
+		parent = static_cast<QWidget *>(obs_frontend_get_main_window());
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(source);
+	open = SourcePicker::Open(parent, options, [weak = OBSWeakSource(weak)](const QString &name) {
+		OBSSourceAutoRelease holder = obs_weak_source_get_source(weak);
+		if (!holder)
+			return;
+		OBSDataAutoRelease change = obs_data_create();
+		obs_data_set_string(change, S_SHOW, SHOW_EXISTING);
+		obs_data_set_string(change, S_EXISTING, name.toUtf8().constData());
+		obs_source_update(holder, change);
+	});
+}
+
+static bool OnPick(obs_properties_t *, obs_property_t *, void *data)
+{
+	// obs-websocket can press this from a thread of its own.
+	OBSWeakSource weak = static_cast<Holder *>(data)->weak.Get();
+	QMetaObject::invokeMethod(
+		qApp,
+		[weak]() {
+			OBSSourceAutoRelease source = obs_weak_source_get_source(weak);
+			if (source)
+				OpenPicker(source);
+		},
+		Qt::QueuedConnection);
+	return false;
 }
 
 static obs_properties_t *GetProperties(void *data)
@@ -1278,7 +1388,7 @@ static obs_properties_t *GetProperties(void *data)
 	auto *h = static_cast<Holder *>(data);
 	obs_properties_t *props = obs_properties_create();
 
-	std::string show;
+	std::string show, name, problem;
 	if (h) {
 		std::lock_guard<std::recursive_mutex> lock(h->modelMutex);
 		// The window shows and changes the real settings.
@@ -1288,10 +1398,15 @@ static obs_properties_t *GetProperties(void *data)
 			WriteLive(h, settings);
 		}
 		show = obs_data_get_string(h->model, S_LOADED);
+		name = obs_data_get_string(h->model, S_EXISTING);
+		problem = h->problem;
 	}
+
+	obs_properties_add_text(props, "ph_header", T("Placeholder.Info.Header"), OBS_TEXT_INFO);
 
 	obs_property_t *list = obs_properties_add_list(props, S_SHOW, T("Placeholder.Show"), OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_STRING);
+	obs_property_set_long_description(list, T("Placeholder.Show.Tip"));
 	obs_property_list_add_string(list, T("Placeholder.Show.Nothing"), "");
 	obs_property_list_add_string(list, T("Placeholder.Show.Existing"), SHOW_EXISTING);
 	AddTypes(list);
@@ -1310,7 +1425,11 @@ static obs_properties_t *GetProperties(void *data)
 	if (show == SHOW_EXISTING) {
 		obs_property_t *existing = obs_properties_add_list(props, S_EXISTING, T("Placeholder.Existing"),
 								   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		AddExisting(existing, h);
+		obs_property_set_long_description(existing, T("Placeholder.Existing.Tip"));
+		AddExisting(existing, h, name);
+		obs_property_t *pick =
+			obs_properties_add_button2(props, "ph_pick", T("Placeholder.Existing.Search"), OnPick, h);
+		obs_property_set_long_description(pick, T("Placeholder.Existing.Search.Tip"));
 	} else if (IsNewType(show) && child) {
 		obs_properties_t *inner = obs_source_properties(child);
 		if (inner) {
@@ -1329,24 +1448,34 @@ static obs_properties_t *GetProperties(void *data)
 		}
 	}
 
-	obs_properties_t *size = obs_properties_create();
-	obs_property_t *p = obs_properties_add_int(size, S_WIDTH, T("Placeholder.Width"), 1, 16384, 1);
+	if (!problem.empty()) {
+		obs_property_t *why = obs_properties_add_text(props, "ph_problem", problem.c_str(), OBS_TEXT_INFO);
+		obs_property_text_set_info_type(why, OBS_TEXT_INFO_WARNING);
+	}
+
+	obs_property_t *p = obs_properties_add_int(props, S_WIDTH, T("Placeholder.Width"), 1, 16384, 1);
 	obs_property_int_set_suffix(p, " px");
-	p = obs_properties_add_int(size, S_HEIGHT, T("Placeholder.Height"), 1, 16384, 1);
+	obs_property_set_long_description(p, T("Placeholder.Size.Tip"));
+	p = obs_properties_add_int(props, S_HEIGHT, T("Placeholder.Height"), 1, 16384, 1);
 	obs_property_int_set_suffix(p, " px");
-	if (child)
-		obs_properties_add_button2(size, "ph_own_size", T("Placeholder.OwnSize"), OnUseOwnSize, h);
-	list = obs_properties_add_list(size, S_FIT, T("Placeholder.Fit"), OBS_COMBO_TYPE_LIST,
+	obs_property_set_long_description(p, T("Placeholder.Size.Tip"));
+	if (child) {
+		p = obs_properties_add_button2(props, "ph_own_size", T("Placeholder.OwnSize"), OnUseOwnSize, h);
+		obs_property_set_long_description(p, T("Placeholder.OwnSize.Tip"));
+	}
+	list = obs_properties_add_list(props, S_FIT, T("Placeholder.Fit"), OBS_COMBO_TYPE_LIST,
 				       OBS_COMBO_FORMAT_STRING);
+	obs_property_set_long_description(list, T("Placeholder.Fit.Tip"));
 	obs_property_list_add_string(list, T("Placeholder.Fit.Auto"), "auto");
 	obs_property_list_add_string(list, T("Placeholder.Fit.Fill"), "fill");
 	obs_property_list_add_string(list, T("Placeholder.Fit.Inside"), "inside");
 	obs_property_list_add_string(list, T("Placeholder.Fit.Stretch"), "stretch");
-	if (audio)
-		obs_properties_add_bool(size, S_SOUND, T("Placeholder.Sound"));
-	p = obs_properties_add_text(size, S_LABEL, T("Placeholder.Label"), OBS_TEXT_DEFAULT);
+	if (audio) {
+		p = obs_properties_add_bool(props, S_SOUND, T("Placeholder.Sound"));
+		obs_property_set_long_description(p, T("Placeholder.Sound.Tip"));
+	}
+	p = obs_properties_add_text(props, S_LABEL, T("Placeholder.Label"), OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(p, T("Placeholder.Label.Tip"));
-	obs_properties_add_group(props, "ph_holder", T("Placeholder.Holder"), OBS_GROUP_NORMAL, size);
 
 	const std::string footer = std::string("<br><b>Placeholder</b> &middot; "
 					       "<a href='https://streamup.tips'>StreamUP</a> v") +
@@ -1605,22 +1734,6 @@ static std::string TypeFrom(std::string show)
 	return latest ? latest : show;
 }
 
-static bool Contains(obs_source_t *source, obs_source_t *target)
-{
-	struct Search {
-		obs_source_t *target;
-		bool found;
-	} search = {target, source == target};
-	obs_source_enum_full_tree(
-		source,
-		[](obs_source_t *, obs_source_t *child, void *param) {
-			auto *s = static_cast<Search *>(param);
-			s->found = s->found || child == s->target;
-		},
-		&search);
-	return search.found;
-}
-
 // Everything is checked before anything is changed, so a request that fails
 // leaves the Placeholder as it was.
 void SetRequest(obs_data_t *request, obs_data_t *response, void *)
@@ -1737,8 +1850,6 @@ void GetRequest(obs_data_t *request, obs_data_t *response, void *)
 	obs_data_set_bool(response, "success", true);
 }
 
-#if LIBOBS_API_VER >= MAKE_SEMANTIC_VERSION(32, 2, 0)
-// The caller bfree()s these, so hand back obs_module_file's string as it is.
 static const char *GetDarkIcon(void *)
 {
 	return obs_module_file("icons/placeholder-dark.svg");
@@ -1747,7 +1858,6 @@ static const char *GetLightIcon(void *)
 {
 	return obs_module_file("icons/placeholder-light.svg");
 }
-#endif
 
 void Register()
 {
@@ -1763,18 +1873,11 @@ void Register()
 	tap.enum_all_sources = TapEnum;
 	obs_register_source(&tap);
 
-	obs_source_info info = {};
+	SourceIcon::Info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB |
 			    OBS_SOURCE_INTERACTION | OBS_SOURCE_CONTROLLABLE_MEDIA;
-#if LIBOBS_API_VER >= MAKE_SEMANTIC_VERSION(32, 2, 0)
-	info.icon_type = OBS_ICON_TYPE_CUSTOM;
-	info.get_dark_icon = GetDarkIcon;
-	info.get_light_icon = GetLightIcon;
-#else
-	info.icon_type = OBS_ICON_TYPE_IMAGE;
-#endif
 	info.get_name = GetName;
 	info.create = Create;
 	info.destroy = Destroy;
@@ -1804,7 +1907,7 @@ void Register()
 	info.media_get_time = MediaTime;
 	info.media_set_time = MediaSetTime;
 	info.media_get_state = MediaState;
-	obs_register_source(&info);
+	SourceIcon::Register(info, GetDarkIcon, GetLightIcon, OBS_ICON_TYPE_IMAGE);
 
 	blog(LOG_INFO, "[StreamUP] Placeholder source registered");
 }

@@ -643,7 +643,10 @@ QJsonObject OverlayState(const Overlay &o)
 			QJsonArray bindings;
 			for (const Binding &b : c.bindings)
 				bindings.append(BindingState(b));
-			QJsonObject cj{{"value", c.value}, {"applied", c.applied}, {"bindings", bindings}};
+			QJsonObject cj{{"value", c.value},
+				       {"applied", c.applied},
+				       {"fromPreset", c.fromPreset},
+				       {"bindings", bindings}};
 			if (c.type == ControlType::Layout)
 				cj["rig"] = RigState(c.rig);
 			controls[c.id] = cj;
@@ -675,6 +678,7 @@ void RestoreOverlayState(Overlay &o, const QJsonObject &state)
 			if (!v.isUndefined())
 				c.value = v;
 			c.applied = cj.value("applied").toBool(false);
+			c.fromPreset = cj.value("fromPreset").toBool(false);
 			const QJsonArray bindings = cj.value("bindings").toArray();
 			for (int i = 0; i < c.bindings.size() && i < bindings.size(); ++i)
 				RestoreBindingState(c.bindings[i], bindings.at(i).toObject());
@@ -714,6 +718,7 @@ void CarryOver(Overlay &fresh, const Overlay &old)
 			if (!v.isUndefined())
 				c.value = v;
 			c.applied = oldControl->applied;
+			c.fromPreset = oldControl->fromPreset;
 			for (Binding &b : c.bindings) {
 				for (const Binding &ob : oldControl->bindings) {
 					if (ob.key == b.key && ob.filter == b.filter && ob.source == b.source &&
@@ -1181,6 +1186,7 @@ bool SetControlValue(const QString &overlayId, const QString &controlId, const Q
 		}
 		c->value = v;
 		c->applied = true;
+		c->fromPreset = false;
 		Apply(*o, *c);
 	}
 	emit g_notifier->controlChanged(overlayId, controlId);
@@ -1199,6 +1205,7 @@ bool ResetControl(const QString &overlayId, const QString &controlId)
 			RestoreBinding(b);
 		c->value = c->defaultValue;
 		c->applied = false;
+		c->fromPreset = false;
 		if (c->type == ControlType::Layout)
 			ApplyLayout(*o, c->id);
 		RenderOutputs(*o, c->id);
@@ -1220,6 +1227,7 @@ bool ResetAll(const QString &overlayId)
 					RestoreBinding(b);
 				c.value = c.defaultValue;
 				c.applied = false;
+				c.fromPreset = false;
 			}
 		}
 		if (o->snapshotTaken) {
@@ -1232,6 +1240,23 @@ bool ResetAll(const QString &overlayId)
 	}
 	emit g_notifier->overlayReset(overlayId);
 	return true;
+}
+
+// What the user made theirs, as opposed to how it looks: their images, their
+// words and channel names, and their font with its size, bold and italic.
+static bool IsPersonal(const Control &c)
+{
+	switch (c.type) {
+	case ControlType::Image:
+	case ControlType::Text:
+	case ControlType::TextArea:
+	case ControlType::Font:
+	case ControlType::Platforms:
+		return true;
+	default:
+		// Size, bold and italic write into the same font setting.
+		return !c.bindings.isEmpty() && c.bindings.first().key.startsWith(QStringLiteral("font."));
+	}
 }
 
 bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *error)
@@ -1255,6 +1280,7 @@ bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *e
 			return false;
 		}
 		const QJsonObject values = preset->values;
+		const bool builtIn = preset->builtIn;
 		bool layoutChanged = false;
 		for (auto it = values.begin(); it != values.end(); ++it) {
 			Control *c = FindControl(*o, it.key());
@@ -1265,6 +1291,7 @@ bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *e
 				continue;
 			c->value = v;
 			c->applied = true;
+			c->fromPreset = builtIn;
 			if (c->type == ControlType::Layout) {
 				layoutChanged = true;
 			} else {
@@ -1274,16 +1301,20 @@ bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *e
 			changed.append(c->id);
 		}
 		// A preset is the whole look (Andi, 29 Nov 2026): anything it does
-		// not name goes back to the product's default, so a colour preset
-		// also puts the product's own logo, text and font back.
+		// not name goes back to the product's default. A preset that came
+		// with the product leaves the user's own logo, text and font alone
+		// (Andi, 27 Dec 2026), unless it names them.
 		for (Group &g : o->groups) {
 			for (Control &c : g.controls) {
 				if (values.contains(c.id) || !c.applied)
+					continue;
+				if (builtIn && IsPersonal(c) && !c.fromPreset && !values.contains(c.inlineWith))
 					continue;
 				for (Binding &b : c.bindings)
 					RestoreBinding(b);
 				c.value = c.defaultValue;
 				c.applied = false;
+				c.fromPreset = false;
 				if (c.type == ControlType::Layout)
 					layoutChanged = true;
 				changed.append(c.id);
@@ -1405,6 +1436,7 @@ QStringList SyncFromSources(const QString &overlayId)
 					continue;
 				c.value = v;
 				c.applied = true;
+				c.fromPreset = false;
 				changed.append(c.id);
 			}
 		}

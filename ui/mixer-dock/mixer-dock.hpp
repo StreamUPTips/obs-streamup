@@ -54,6 +54,7 @@ namespace StreamUP {
 namespace Mixer {
 
 class MixerStrip;
+struct SoundBand;
 
 // How a tab treats inactive or hidden sources.
 enum class TabOverride { FollowMixer = 0, Show = 1, Hide = 2 };
@@ -136,6 +137,9 @@ public:
 	// Scene collection save/load (called from the frontend save callback).
 	void saveTo(obs_data_t *moduleData);
 	void loadFrom(obs_data_t *moduleData);
+
+protected:
+	void resizeEvent(QResizeEvent *event) override;
 
 private slots:
 	// OBS's mixer announces pin, hide and lock changes with this signal.
@@ -221,6 +225,11 @@ private:
 
 	// Native mixer actions
 	void buildMixerMenu(QMenu *menu);
+	void addSoundBandMenu(QMenu *menu, MixerStrip *strip);
+	void setSoundBand(const QString &uuid, const SoundBand &band);
+	void openSoundBands();
+	void soundBandChanged(const QString &uuid);
+	void updateBandLines();
 	void showMixerMenu(const QPoint &globalPos);
 	void unhideAll();
 	void setPinned(const QString &uuid, bool pinned);
@@ -229,6 +238,7 @@ private:
 	void renameSource(const QString &uuid);
 	void openAdvancedAudio();
 	void updateToolbarState();
+	void foldToolbar();
 	void addTabOverrideMenu(QMenu *menu, int tabIndex);
 	int modelPositionForDisplayIndex(int displayIndex) const;
 
@@ -253,6 +263,8 @@ private:
 	QPushButton *m_hiddenButton = nullptr;
 	QAction *m_layoutAction = nullptr;
 	QAction *m_advAudioAction = nullptr;
+	QList<QAction *> m_foldGroups[3]; // in the order they leave a narrow toolbar
+	int m_folded = 0;
 	QPushButton *m_optionsButton = nullptr;
 	int m_hiddenCount = 0;
 	QTimer m_visibilityTimer;
@@ -279,6 +291,7 @@ private:
 	QList<QPointer<MixerStrip>> m_graveyard;
 
 	QTimer m_saveTimer;
+	QPointer<QWidget> m_bandsWindow;
 };
 
 // Creates the dock and hooks it into the frontend. Call from obs_module_load.

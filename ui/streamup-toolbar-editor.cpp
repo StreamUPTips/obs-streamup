@@ -1,5 +1,7 @@
 #include "streamup-toolbar-editor.hpp"
 #include "streamup-toolbar-builder.hpp"
+#include "plugin-shortcuts.hpp"
+#include "toolbar-shortcut-button.hpp"
 #include "streamup-toolbar-status.hpp"
 
 #include <algorithm>
@@ -133,7 +135,27 @@ void ToolbarEditor::rebuild()
 			}
 		}
 
-		QToolButton *button = new QToolButton(this);
+		// The same button the live bar uses, so it takes the same room here.
+		QToolButton *button = nullptr;
+		if (item->type == ToolbarConfig::ItemType::DockButton) {
+			auto dock = std::static_pointer_cast<ToolbarConfig::DockButtonItem>(item);
+			const auto *shortcut = PluginShortcuts::find(dock->dockButtonType);
+			if (shortcut || PluginShortcuts::isAction(dock->dockButtonType)) {
+				auto *plugin = new ToolbarShortcutButton(axis_.vertical(), this);
+				button = plugin;
+				if (shortcut) {
+					plugin->setArrow(true);
+				} else {
+					const auto now =
+						PluginShortcuts::action(dock->dockButtonType, dock->target, dock->name);
+					if (now.showLabel)
+						plugin->setLabel(now.label);
+				}
+			}
+		}
+		const bool labelled = button && button->toolButtonStyle() == Qt::ToolButtonTextBesideIcon;
+		if (!button)
+			button = new QToolButton(this);
 		button->setProperty("class", "streamup-toolbar-button");
 		button->setProperty("buttonType", "streamup-button");
 
@@ -146,7 +168,8 @@ void ToolbarEditor::rebuild()
 			const QString label = ToolbarBuild::labelForItem(item);
 			button->setText(label.isEmpty() ? QStringLiteral("?") : label);
 		} else {
-			button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+			if (!labelled)
+				button->setToolButtonStyle(Qt::ToolButtonIconOnly);
 			button->setIcon(icon);
 		}
 		button->setFocusPolicy(Qt::NoFocus);
@@ -494,6 +517,14 @@ QStringList ToolbarEditor::paletteDescriptors()
 		out.append(QStringLiteral("builtin:") + button.type);
 	for (const auto &dock : ToolbarConfig::ToolbarConfiguration::getAvailableDockButtons())
 		out.append(QStringLiteral("dock:") + dock.dockButtonType);
+	// Only for plugins that are here, so nothing on the list does nothing.
+	for (const auto &shortcut : PluginShortcuts::all()) {
+		if (!PluginShortcuts::available(shortcut))
+			continue;
+		out.append(QStringLiteral("plugin:") + shortcut.type);
+		for (const auto &action : PluginShortcuts::actions(shortcut))
+			out.append(QStringLiteral("action:") + action.type + QLatin1Char('\n') + action.target);
+	}
 	for (const QString &kind : ToolbarStatus::allKindKeys())
 		out.append(QStringLiteral("status:") + kind);
 	out.append(QString::fromLatin1(kDescriptorSeparator));
@@ -531,6 +562,30 @@ std::shared_ptr<ToolbarConfig::ToolbarItem> ToolbarEditor::createItemFromDescrip
 		item->iconPath = info.defaultIcon;
 		item->tooltip = info.defaultTooltip;
 		item->checkable = info.checkable;
+		return item;
+	}
+
+	if (descriptor.startsWith(QLatin1String("plugin:"))) {
+		const auto *shortcut = PluginShortcuts::find(descriptor.mid(7));
+		if (!shortcut)
+			return nullptr;
+		auto item = std::make_shared<ToolbarConfig::DockButtonItem>(
+			QStringLiteral("%1_%2").arg(shortcut->type).arg(stamp), shortcut->type,
+			PluginShortcuts::name(*shortcut));
+		item->iconPath = QString::fromLatin1(shortcut->icon);
+		return item;
+	}
+
+	if (descriptor.startsWith(QLatin1String("action:"))) {
+		const QString type = descriptor.section(QLatin1Char('\n'), 0, 0).mid(7);
+		const QString target = descriptor.section(QLatin1Char('\n'), 1);
+		const auto action = PluginShortcuts::action(type, target, QString());
+		if (action.type.isEmpty())
+			return nullptr;
+		auto item = std::make_shared<ToolbarConfig::DockButtonItem>(QStringLiteral("%1_%2").arg(type).arg(stamp),
+									    type, action.label);
+		item->target = target;
+		item->iconPath = action.icon;
 		return item;
 	}
 

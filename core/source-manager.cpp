@@ -8,6 +8,7 @@
 #include <callback/calldata.h>
 // QSystemTrayIcon now handled by NotificationManager
 #include <vector>
+#include <QApplication>
 #include <QTimer>
 
 // Forward declarations for functions from main streamup.cpp
@@ -674,9 +675,11 @@ bool RefreshAllVideoCaptureDevices(bool sendNotification)
 		}
 	}
 	
-	// Step 3: Wait a short time for devices to properly deactivate
-	// Use Qt's event processing to avoid blocking the UI completely
-	QTimer::singleShot(500, [activeSources, sendNotification]() {
+	// Step 3: Wait a short time for devices to properly deactivate, then turn
+	// them back on. The wait has to run on the UI thread: WebSocket requests
+	// call this from a thread with no Qt event loop, where a timer never fires
+	// and the cameras would stay off.
+	auto reactivate = [activeSources, sendNotification]() {
 		// Step 4: Reactivate all previously active devices
 		int reactivated = 0;
 		for (obs_source_t *source : activeSources) {
@@ -705,7 +708,9 @@ bool RefreshAllVideoCaptureDevices(bool sendNotification)
 		}
 		
 		StreamUP::DebugLogger::LogInfoFormat("VideoCapture", "Refreshed %d video capture devices", reactivated);
-	});
+	};
+	QMetaObject::invokeMethod(
+		qApp, [reactivate]() { QTimer::singleShot(500, qApp, reactivate); }, Qt::QueuedConnection);
 	
 	StreamUP::DebugLogger::LogInfoFormat("VideoCapture", "Started refresh process for %d video capture devices", 
 		 static_cast<int>(activeSources.size()));

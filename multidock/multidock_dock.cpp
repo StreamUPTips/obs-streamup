@@ -26,6 +26,8 @@
 #include <QDockWidget>
 #include <QMainWindow>
 #include <QMenu>
+#include <QTabBar>
+#include <algorithm>
 #include <QContextMenuEvent>
 #include <util/config-file.h>
 
@@ -156,6 +158,19 @@ private:
 // top of the host, which raises itself when docks are added.
 bool MultiDockDock::eventFilter(QObject *watched, QEvent *event)
 {
+	if (watched == m_outerDock) {
+		switch (event->type()) {
+		case QEvent::Show:
+		case QEvent::ShowToParent:
+		case QEvent::Hide:
+		case QEvent::HideToParent:
+			QueueDockTicks();
+			break;
+		default:
+			break;
+		}
+	}
+
 	if (event->type() == QEvent::ContextMenu) {
 		auto *menuEvent = static_cast<QContextMenuEvent *>(event);
 		if (watched == m_outerDock) {
@@ -168,15 +183,24 @@ bool MultiDockDock::eventFilter(QObject *watched, QEvent *event)
 			// Like QMainWindow's own menu: title bars and empty space, never a
 			// click inside a dock's content.
 			QWidget *child = m_innerHost->childAt(menuEvent->pos());
+			QDockWidget *target = nullptr;
+			if (auto *tabs = qobject_cast<QTabBar *>(child)) {
+				const int tab = tabs->tabAt(tabs->mapFrom(m_innerHost, menuEvent->pos()));
+				for (QDockWidget *dock : m_innerHost->GetAllDocks()) {
+					if (tab >= 0 && dock->windowTitle() == tabs->tabText(tab))
+						target = dock;
+				}
+			}
 			for (QWidget *w = child; w && w != m_innerHost; w = w->parentWidget()) {
 				if (auto *dock = qobject_cast<QDockWidget *>(w)) {
 					QWidget *content = dock->widget();
 					if (content && content->geometry().contains(dock->mapFrom(m_innerHost, menuEvent->pos())))
 						return QFrame::eventFilter(watched, event);
+					target = dock;
 					break;
 				}
 			}
-			ShowControlsMenu(menuEvent->globalPos());
+			ShowControlsMenu(menuEvent->globalPos(), target);
 			return true;
 		} else if (watched->objectName() == QLatin1String("MultiDockInnerContainer")) {
 			ShowControlsMenu(menuEvent->globalPos());
@@ -219,18 +243,58 @@ void MultiDockDock::HookOuterDock()
 		m_outerDock->installEventFilter(this);
 }
 
-void MultiDockDock::ShowControlsMenu(const QPoint &globalPos)
+void MultiDockDock::QueueDockTicks()
+{
+	// After Qt has set the ticks its own way.
+	QTimer::singleShot(0, this, [this]() {
+		if (m_outerDock && m_outerDock->isVisible())
+			EnsureUsableSize(m_outerDock);
+		if (m_innerHost)
+			m_innerHost->SyncDockTicks();
+	});
+}
+
+void MultiDockDock::FillTakeOutMenu(QMenu *menu)
+{
+	menu->clear();
+	QList<QDockWidget *> docks = m_innerHost ? m_innerHost->GetAllDocks() : QList<QDockWidget *>();
+	std::sort(docks.begin(), docks.end(), [](QDockWidget *a, QDockWidget *b) {
+		return a->windowTitle().localeAwareCompare(b->windowTitle()) < 0;
+	});
+	for (QDockWidget *dock : docks) {
+		QAction *action = menu->addAction(dock->windowTitle().replace('&', "&&"));
+		connect(action, &QAction::triggered, m_innerHost, [host = m_innerHost, d = QPointer<QDockWidget>(dock)]() {
+			if (d)
+				host->TakeOutDock(d);
+		});
+	}
+	if (docks.isEmpty())
+		menu->addAction(obs_module_text("MultiDock.Menu.NoDocks"))->setEnabled(false);
+}
+
+void MultiDockDock::ShowControlsMenu(const QPoint &globalPos, QDockWidget *target)
 {
 	if (!m_innerHost)
 		return;
 
-	QMenu menu(this);
-	QAction *add = menu.addAction(obs_module_text("MultiDock.Menu.AddDock"));
+	// Not exec(): OBS can close while this is open, and would delete it.
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	if (target) {
+		const QString name = target->windowTitle().replace('&', "&&");
+		QAction *out = menu->addAction(QString::fromUtf8(obs_module_text("MultiDock.Menu.TakeOutNamed")).arg(name));
+		connect(out, &QAction::triggered, m_innerHost, [this, d = QPointer<QDockWidget>(target)]() {
+			if (d)
+				m_innerHost->TakeOutDock(d);
+		});
+		menu->addSeparator();
+	}
+	QAction *add = menu->addAction(obs_module_text("MultiDock.Menu.AddDock"));
 	connect(add, &QAction::triggered, this, [this]() {
 		if (m_innerHost)
 			m_innerHost->ShowAddDockDialog();
 	});
-	QAction *lock = menu.addAction(obs_module_text("MultiDock.Menu.LockDocks"));
+	QAction *lock = menu->addAction(obs_module_text("MultiDock.Menu.LockDocks"));
 	lock->setCheckable(true);
 	lock->setChecked(m_docksLocked);
 	connect(lock, &QAction::toggled, this, [this](bool checked) {
@@ -239,15 +303,9 @@ void MultiDockDock::ShowControlsMenu(const QPoint &globalPos)
 			m_lockCheckbox->setChecked(checked);
 	});
 
-	// Keep what this host's own right-click used to offer (show or hide docks).
-	QMenu *own = m_innerHost->createPopupMenu();
-	if (own && !own->actions().isEmpty()) {
-		menu.addSeparator();
-		for (QAction *action : own->actions())
-			menu.addAction(action);
-	}
-	menu.exec(globalPos);
-	delete own;
+	if (!target)
+		FillTakeOutMenu(menu->addMenu(obs_module_text("MultiDock.Menu.TakeOut")));
+	menu->popup(globalPos);
 }
 
 void MultiDockDock::ApplyToolbarVisibility()
@@ -399,7 +457,12 @@ void MultiDockDock::SaveState()
     }
 
     QStringList capturedDockIds = m_innerHost->GetCapturedDockIds();
-    QByteArray layout = m_innerHost->SaveLayout();
+    // OBS can be closed, or change collection, before a MultiDock has reached
+    // its real size. Never save it squeezed.
+    QByteArray layout = m_innerHost->GetHeldLayout();
+    if (layout.isEmpty()) {
+        layout = m_innerHost->SaveLayout();
+    }
 
     // Preserve any dock IDs that were saved previously but haven't been
     // restored yet this session (e.g. the OBS Twitch/browser dock loads late
@@ -445,6 +508,7 @@ void MultiDockDock::LoadState()
         m_lockCheckbox->setToolTip(locked ? obs_module_text("MultiDock.Tooltip.Locked") : obs_module_text("MultiDock.Tooltip.Unlocked"));
     }
     m_innerHost->SetDocksLocked(locked);
+    m_innerHost->HoldLayout();
     
     // Try to restore captured docks
     QMainWindow* mainWindow = GetObsMainWindow();
@@ -590,6 +654,19 @@ void MultiDockDock::CreateBottomToolbar(QVBoxLayout* layout)
             m_innerHost->ShowAddDockDialog();
         }
     });
+
+    // Take a dock out: a menu of the ones inside
+    QToolButton* takeOutButton = new QToolButton(this);
+    takeOutButton->setObjectName("MultiDockTakeOutButton");
+    takeOutButton->setProperty("class", "icon-minus");
+    takeOutButton->setProperty("themeID", "removeIconSmall");
+    takeOutButton->setToolTip(obs_module_text("MultiDock.Tooltip.TakeOut"));
+    takeOutButton->setPopupMode(QToolButton::InstantPopup);
+    takeOutButton->setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }");
+    QMenu* takeOutMenu = new QMenu(takeOutButton);
+    connect(takeOutMenu, &QMenu::aboutToShow, this, [this, takeOutMenu]() { FillTakeOutMenu(takeOutMenu); });
+    takeOutButton->setMenu(takeOutMenu);
+    toolBar->addWidget(takeOutButton);
 
     // Lock Docks checkbox - using exact same approach as OBS source dock
     QCheckBox* lockCheckbox = new QCheckBox(this);

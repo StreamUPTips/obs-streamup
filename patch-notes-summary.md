@@ -1,27 +1,42 @@
 # StreamUP v3.1.0
 
 ## New Features
-- **Placeholder** A new source you can turn into any other. Pick a picture, a video, a camera, a web page, or something already in OBS from one menu, and it keeps its name, size, position, filters and animations. Swap back and your old settings are still there. While it's empty it tells you what goes there, but never while you're live or recording.
-- **Swap Placeholders From Streamer.bot** `SetPlaceholder` changes what a Placeholder shows and its settings in one request, so one action can turn your camera spot into a video and back again. `GetPlaceholder` tells you what it's showing. If something can't be shown, it says why and leaves everything as it was.
-
-# StreamUP v3.0.1
-
-## New Features
-- **A Proper Font Picker** Choosing a font in Adjust opens the same picker as ProText: every installed font and the whole Google Fonts library drawn in its own face, a style filter, and size, bold and italic in the same window. The font field shows your choice, and it all goes into your presets.
+- **Placeholder** A source you can turn into any other: a picture, a video, a camera, a web page, or something already in OBS. Its name, size, position and filters stay the same.
+- **Swap Placeholders From Streamer.bot** `SetPlaceholder` changes what one shows, and `GetPlaceholder` tells you what's in it.
+- **Sound Bands** Pick the range each source should sit in. The StreamUP Mixer marks it on the meter and shows an arrow when a source is too loud or too quiet.
+- **Your Plugins On The Toolbar** Add buttons for Hotkey Display, Chapter Marker Manager and Source Explorer, if you have them. Each one's arrow has its quick actions.
+- **A Proper Font Picker** Adjust now shows every font in its own face, with size, bold and italic in the same window.
 
 ## Improvements
-- **Presets Are The Whole Look** Picking a preset now sets everything. Anything the preset doesn't include goes back to the product's own default, so switching from your preset to Ocean also puts the product's logo, text and font back, and switching back brings yours.
+- **Presets Keep Your Logo** A product's own presets change the colours and leave your logo, text and font alone.
+- **Slimmer Horizontal Mixer** Each channel is now two slim lines.
+- **Tidier Mixer Tabs** The mixer's tabs are now rounded and line up with your channels.
+- **Clearer WebSocket Buttons** Each StreamUP request now says what it does when you pick it for a toolbar button.
+- **Less Work In The Background** Changing scenes and locking everything now do much less work.
+- **Adding Lots Of Scenes** Installing something with lots of scenes no longer freezes OBS for as long.
+- **Quicker Plugin Checks** Checking your plugins now takes about half the time.
+- **Plugins Folder Button** When a plugin is missing or out of date, one click opens the folder it goes in.
+- **Enter In The Scene Organiser** You can now stop Enter sending a scene live.
+- **Taking Docks Out Of A MultiDock** Drag one out, or press the new minus button and pick it. It's a normal dock again.
+- **Dragging Docks Into A MultiDock** Drag a dock over a MultiDock, then drop it on the box you want: inside it, or a tab next to it.
 
 ## Bug Fixes
-- **Slimmer Horizontal Mixer** The StreamUP Mixer in horizontal layout was chunky under the StreamUP theme. Each channel is now two slim lines: mute, monitor, name and level on top, the slider and meter under it, with Active as a small tag beside the level.
-- **Mixer Layout Tweak Only Tidies Upright Mixers** Its centring was spreading out horizontal mixers too. It now leaves them alone and only tightens the gaps.
-- **Mixer Tabs Belong To The Mixer** The tabs at the top of the StreamUP Mixer hung off the title bar like loose folder tabs with nothing under them. They're now a row of rounded tabs lined up with your channels.
-- **Media Tab Shows Your Files** When you restore a backup that carries media, the Media tab said "Nothing in this section" even though its count showed the files. It now lists every image, video and sound in the backup.
-- **Folders Keep Their Look In Custom Tabs** Adding a folder to one of your own Scene Organiser tabs dropped its colour and icon. It now looks exactly like it does in your Scenes list.
-- **Icon Picker Tabs** The OBS, Common and Custom tabs in the toolbar's icon picker were clipped and overlapping. They are now a clear switcher, and a custom icon opens on the Custom tab.
-- **Mixer Layout Preview** The Off and On picture in Tools and tweaks now shows what the tweak really does.
-- **Clearer WebSocket Buttons** Picking a StreamUP request for a toolbar button only showed its code name, so Check Required Plugins looked like a check for StreamUP updates. Each request now says what it does under the list and when you hover it, and search finds them by what they do.
-- **StreamUP Premium In The Footer** The line at the bottom of every StreamUP window said Send us a beer. It now links to StreamUP Premium.
+- **Deleting A Scene** It could crash OBS a moment later if another plugin was still using that scene.
+- **Windows At Startup** Welcome could open every time OBS started, until you opened Tools and tweaks.
+- **Replay Buffer And Pause Buttons** In Advanced output mode, they could go missing from the toolbar.
+- **Renaming In Studio Mode** Pressing Enter to finish renaming a scene could send it live.
+- **MultiDock Sizes** Docks inside a MultiDock come back the size you left them.
+- **Docks In A Closed MultiDock** Opening one now opens its MultiDock too.
+- **Media In Backups** The Media tab in Restore now lists the files in your backup.
+- **Folders In Custom Tabs** They keep their colour and icon.
+- **Adjustment Layer Icon** It shows its own icon again on OBS 32.2 and newer.
+- **Toolbar Icon Picker** Its tabs no longer overlap.
+- **Mixer Layout** This tweak now leaves horizontal mixers alone.
+- **Narrow Mixer** The StreamUP Mixer can now be made less than half as wide as before.
+- **Refreshing Cameras Over WebSocket** It turned your cameras off and never turned them back on.
+- **WebSocket Commands** The window now lists grouping, showing and hiding the sources you have selected.
+
+---
 
 # StreamUP v3.0.0 - Major Update
 

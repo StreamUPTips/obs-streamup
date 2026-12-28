@@ -72,6 +72,9 @@ private:
     void updateSettingsButton();
     void updateStreamUPSettingsButton();
     void updateDockButtonIcons();
+    // Shows each plugin shortcut only while its plugin is loaded, and keeps its
+    // on/off state true when it is changed from a hotkey or another window.
+    void updatePluginShortcuts(bool withIcons = false);
     void updateAllButtons();
     void updateButtonVisibility();
     void updateIconsForTheme();
@@ -142,6 +145,8 @@ private:
     // Update batching system
     bool m_updatesPending = false;
     QTimer* m_updateBatchTimer;
+    QTimer* m_pluginShortcutTimer = nullptr;
+    bool m_shuttingDown = false;
     
     // OBS event handling
     static void OnFrontendEvent(enum obs_frontend_event event, void *data);

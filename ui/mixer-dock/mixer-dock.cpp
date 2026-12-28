@@ -1128,7 +1128,9 @@ void MixerDock::buildUi()
 	toolbar->setObjectName("StreamUPMixerToolbar");
 	toolbar->setMovable(false);
 	toolbar->setFloatable(false);
-	toolbar->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
+	// The full row of buttons must not decide how narrow the dock can get:
+	// foldToolbar() drops the ones the Options menu also has.
+	toolbar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	toolbar->setIconSize(QSize(16, 16));
 
 	m_addButton = new QToolButton(toolbar);
@@ -1137,16 +1139,16 @@ void MixerDock::buildUi()
 	m_addButton->setProperty("class", "icon-plus");
 	m_addButton->setToolTip(T("Mixer.Tooltip.AddSources"));
 	toolbar->addWidget(m_addButton);
-	toolbar->addSeparator();
+	m_foldGroups[2] << toolbar->addSeparator();
 
 	m_hiddenButton = new QPushButton(toolbar);
 	m_hiddenButton->setCheckable(true);
 	m_hiddenButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
 	StyleClass::add(m_hiddenButton, "toolbar-button");
 	StyleClass::add(m_hiddenButton, "toggle-hidden");
-	toolbar->addWidget(m_hiddenButton);
+	m_foldGroups[2] << toolbar->addWidget(m_hiddenButton);
 
-	toolbar->addSeparator();
+	m_foldGroups[2] << toolbar->addSeparator();
 	auto *spacer = new QWidget(toolbar);
 	spacer->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
 	toolbar->addWidget(spacer);
@@ -1155,14 +1157,14 @@ void MixerDock::buildUi()
 	m_layoutAction = new QAction(this);
 	m_layoutAction->setObjectName("actionStreamUPMixerToggleLayout");
 	toolbar->addAction(m_layoutAction);
-	toolbar->addSeparator();
+	m_foldGroups[1] << m_layoutAction << toolbar->addSeparator();
 
 	m_advAudioAction = new QAction(this);
 	m_advAudioAction->setText(obsText("Basic.AdvAudio"));
 	m_advAudioAction->setToolTip(obsText("Basic.AdvAudio"));
 	m_advAudioAction->setIcon(QIcon(QStringLiteral(":/settings/images/settings/advanced.svg")));
 	toolbar->addAction(m_advAudioAction);
-	toolbar->addSeparator();
+	m_foldGroups[0] << m_advAudioAction << toolbar->addSeparator();
 	if (QWidget *w = toolbar->widgetForAction(m_advAudioAction))
 		StyleClass::add(w, "icon-cogs");
 
@@ -1270,6 +1272,9 @@ void MixerDock::clearStrips()
 	for (MixerStrip *strip : std::as_const(m_pool))
 		retireStrip(strip);
 	m_pool.clear();
+	// Its list is of the sources that are going.
+	if (m_frozen && m_bandsWindow)
+		m_bandsWindow->close();
 	m_strips.clear();
 	m_area->setStrips(m_strips);
 }
@@ -1301,6 +1306,7 @@ void MixerDock::layoutStrips()
 		layout->addWidget(strip);
 		strip->show();
 	}
+	updateBandLines();
 	m_area->setStrips(m_strips);
 
 	if (m_strips.isEmpty()) {
@@ -1493,6 +1499,7 @@ void MixerDock::showStripMenu(MixerStrip *strip, const QPoint &globalPos)
 	lock->setCheckable(true);
 	lock->setChecked(strip->isVolumeLocked());
 	connect(lock, &QAction::toggled, this, [this, uuid](bool checked) { setLocked(uuid, checked); });
+	addSoundBandMenu(&menu, strip);
 
 	menu.addSeparator();
 	QAction *copyFilters = menu.addAction(obsText("Copy.Filters"));
@@ -1642,6 +1649,8 @@ void MixerDock::buildMixerMenu(QMenu *menu)
 		&QAction::triggered, this, [this]() { setVerticalStrips(!m_vertical); });
 	menu->addSeparator();
 	connect(menu->addAction(obsText("Basic.AdvAudio")), &QAction::triggered, this, &MixerDock::openAdvancedAudio);
+	connect(menu->addAction(T("Mixer.Action.SoundBandsEllipsis")), &QAction::triggered, this,
+		&MixerDock::openSoundBands);
 
 	// This dock's own.
 	menu->addSeparator();
@@ -1671,6 +1680,86 @@ void MixerDock::showMixerMenu(const QPoint &globalPos)
 	menu.setObjectName("StreamUPMixerOptionsMenu");
 	buildMixerMenu(&menu);
 	menu.exec(globalPos);
+}
+
+// "Sound Band" on a channel: off, a starting point, or how loud it is now.
+void MixerDock::addSoundBandMenu(QMenu *menu, MixerStrip *strip)
+{
+	const QString uuid = strip->uuid();
+	const SoundBand current = strip->soundBand();
+	QMenu *sub = menu->addMenu(T("Mixer.Action.SoundBand"));
+	auto *group = new QActionGroup(sub);
+
+	auto addChoice = [&](const QString &text, const SoundBand &band) {
+		QAction *a = sub->addAction(text);
+		a->setCheckable(true);
+		a->setChecked(band == current);
+		group->addAction(a);
+		connect(a, &QAction::triggered, this, [this, uuid, band]() { setSoundBand(uuid, band); });
+		return band == current;
+	};
+	auto withRange = [](const QString &name, int low, int high) {
+		return T("Mixer.Bands.WithRange").arg(name).arg(low).arg(high);
+	};
+
+	bool matched = addChoice(T("Mixer.Bands.Off"), SoundBand{});
+	for (const SoundBandPreset &p : kSoundBandPresets)
+		matched |= addChoice(withRange(T(p.textKey), p.low, p.high), SoundBand{true, p.low, p.high});
+	if (!matched)
+		addChoice(withRange(T("Mixer.Bands.Custom"), current.low, current.high), current);
+
+	sub->addSeparator();
+	QAction *now = sub->addAction(T("Mixer.Bands.FromNow"));
+	const auto level = strip->recentLevel();
+	now->setEnabled(level.has_value());
+	if (level) {
+		const SoundBand around = soundBandAround(*level);
+		connect(now, &QAction::triggered, this, [this, uuid, around]() { setSoundBand(uuid, around); });
+	}
+	connect(sub->addAction(T("Mixer.Action.SoundBandsEllipsis")), &QAction::triggered, this,
+		[this]() { QTimer::singleShot(0, this, &MixerDock::openSoundBands); });
+}
+
+void MixerDock::setSoundBand(const QString &uuid, const SoundBand &band)
+{
+	obs_source_t *source = obs_get_source_by_uuid(uuid.toUtf8().constData());
+	if (!source)
+		return;
+	writeSoundBand(source, band);
+	obs_source_release(source);
+	soundBandChanged(uuid);
+}
+
+void MixerDock::soundBandChanged(const QString &uuid)
+{
+	if (MixerStrip *strip = m_pool.value(uuid))
+		strip->refreshSoundBand();
+	updateBandLines();
+	scheduleSave();
+}
+
+void MixerDock::updateBandLines()
+{
+	const bool any = std::any_of(m_strips.cbegin(), m_strips.cend(),
+				     [](const MixerStrip *strip) { return strip->soundBand().on; });
+	for (MixerStrip *strip : std::as_const(m_strips))
+		strip->setBandLineShown(any);
+}
+
+void MixerDock::openSoundBands()
+{
+	if (m_bandsWindow) {
+		m_bandsWindow->raise();
+		m_bandsWindow->activateWindow();
+		return;
+	}
+	if (m_frozen)
+		return;
+	QPointer<MixerDock> self(this);
+	m_bandsWindow = openSoundBandsWindow(this, [self](const QString &uuid) {
+		if (self)
+			self->soundBandChanged(uuid);
+	});
 }
 
 // "This tab: inactive sources" and "hidden sources", each following OBS's
@@ -1740,6 +1829,43 @@ void MixerDock::updateToolbarState()
 				     StyleClass::toggle(w, "icon-layout-vertical", !m_vertical);
 		if (!changed)
 			StyleClass::repolish(w);
+	}
+	foldToolbar();
+}
+
+void MixerDock::resizeEvent(QResizeEvent *event)
+{
+	QFrame::resizeEvent(event);
+	foldToolbar();
+}
+
+// In a narrow dock, Advanced Audio Properties, then the layout switch, then the
+// hidden count leave the toolbar. All three are in the Options menu too.
+void MixerDock::foldToolbar()
+{
+	if (!m_toolbar || !m_optionsButton)
+		return;
+	int widths[3] = {};
+	int full = m_toolbar->sizeHint().width();
+	for (int i = 0; i < 3; ++i) {
+		for (QAction *action : m_foldGroups[i]) {
+			if (QWidget *w = m_toolbar->widgetForAction(action))
+				widths[i] += w->sizeHint().width() + m_toolbar->layout()->spacing();
+		}
+		if (i < m_folded)
+			full += widths[i];
+	}
+	m_toolbar->setMinimumWidth(full - widths[0] - widths[1] - widths[2]);
+
+	int fold = 0;
+	for (int needed = full; fold < 3 && needed > width(); ++fold)
+		needed -= widths[fold];
+	if (fold == m_folded)
+		return;
+	m_folded = fold;
+	for (int i = 0; i < 3; ++i) {
+		for (QAction *action : m_foldGroups[i])
+			action->setVisible(i >= fold);
 	}
 }
 

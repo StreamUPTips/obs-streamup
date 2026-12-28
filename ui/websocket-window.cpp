@@ -65,6 +65,9 @@ static const QList<WebSocketCommand> websocketCommands = {
 	{"RefreshBrowserSources", "WebSocket.Command.RefreshBrowserSources.Description", "WebSocket.Category.SourceManagement",
 	 false},
 	{"GetSelectedSource", "WebSocket.Command.GetSelectedSource.Description", "WebSocket.Category.SourceManagement", false},
+	{"GetAllSourcesLocked", "WebSocket.Command.GetAllSourcesLocked.Description", "WebSocket.Category.SourceManagement", false},
+	{"GetCurrentSceneSourcesLocked", "WebSocket.Command.GetCurrentSceneSourcesLocked.Description",
+	 "WebSocket.Category.SourceManagement", false},
 
 	// Transition Management
 	{"GetShowTransition", "WebSocket.Command.GetShowTransition.Description", "WebSocket.Category.TransitionManagement", false},
@@ -113,6 +116,8 @@ static const QList<WebSocketCommand> websocketCommands = {
 	{"GroupSelectedSources", "WebSocket.Command.GroupSelectedSources.Description",
 	 "WebSocket.Category.GroupManagement", false},
 	{"ToggleVisibilitySelectedSources", "WebSocket.Command.ToggleVisibilitySelectedSources.Description",
+	 "WebSocket.Category.GroupManagement", false},
+	{"GetSelectedVisibility", "WebSocket.Command.GetSelectedVisibility.Description",
 	 "WebSocket.Category.GroupManagement", false}};
 
 void ShowWebSocketWindow(bool showInternalTools)
@@ -186,7 +191,8 @@ void ShowWebSocketWindow(bool showInternalTools)
 					     obs_module_text("WebSocket.Category.TransitionManagement"),
 					     obs_module_text("WebSocket.Category.FileManagement"),
 					     obs_module_text("WebSocket.Category.UIInteraction"),
-					     obs_module_text("WebSocket.Category.VideoDeviceManagement")};
+					     obs_module_text("WebSocket.Category.VideoDeviceManagement"),
+					     obs_module_text("WebSocket.Category.GroupManagement")};
 
 		for (const QString &category : categoryOrder) {
 			if (!commandsByCategory.contains(category) || commandsByCategory[category].isEmpty())

@@ -11,6 +11,8 @@
 #include <QColor>
 #include <QStringList>
 
+class QMenu;
+
 class QVBoxLayout;
 class QAction;
 class QCheckBox;
@@ -136,8 +138,11 @@ private:
     // The toolbar follows OBS's "Show toolbars" like every other list toolbar.
     void ApplyToolbarVisibility();
     // Add Dock and Lock Docks, so they are still there with the toolbar hidden.
-    void ShowControlsMenu(const QPoint& globalPos);
+    void ShowControlsMenu(const QPoint& globalPos, QDockWidget* target = nullptr);
+    void FillTakeOutMenu(QMenu* menu);
     void HookOuterDock();
+    // The Docks menu ticks for the docks inside, once this event is done.
+    void QueueDockTicks();
 
     QToolBar* m_toolBar = nullptr;
     QPointer<QDockWidget> m_outerDock;

@@ -5,6 +5,8 @@
 #include <QMainWindow>
 #include <QHash>
 #include <QMap>
+#include <QSize>
+#include <QTimer>
 
 namespace StreamUP {
 namespace MultiDock {
@@ -23,7 +25,7 @@ class InnerDockHost : public QMainWindow
 public:
     explicit InnerDockHost(const QString& multiDockId, QWidget* parent = nullptr);
 
-    // The Q_INVOKABLE members below are how other plugins (StreamUP Workspaces)
+    // The Q_INVOKABLE members below are how other plugins
     // move docks in and out of a MultiDock and save or restore its arrangement:
     // by name through QMetaObject::invokeMethod, with no link to this plugin.
     ~InnerDockHost();
@@ -47,6 +49,12 @@ public:
      * @return List of all captured dock widgets
      */
     QList<QDockWidget*> GetAllDocks() const;
+
+    /**
+     * @brief Make the Docks menu tick each dock only when it can be seen: a
+     *        dock inside a closed MultiDock is not open.
+     */
+    void SyncDockTicks();
 
     /**
      * @brief Hand every captured dock back to the main window it came from
@@ -79,6 +87,42 @@ public:
      */
     Q_INVOKABLE QStringList GetCapturedDockIds() const;
 
+    /**
+     * @brief Keep putting the restored layout back while OBS is starting
+     *
+     * Qt shares a layout out over the size the window has at that moment and
+     * squeezes whatever does not fit, for good. While OBS starts, a MultiDock
+     * is still far from its real size, so the layout is put back each time the
+     * size changes. Ends on EndHoldAfter(), or as soon as somebody arranges the
+     * docks themselves.
+     */
+    void HoldLayout();
+
+    /**
+     * @brief Stop holding after a while, or once the MultiDock has been seen
+     */
+    void EndHoldAfter(int ms);
+
+    /**
+     * @brief The layout being held, or empty. What is on screen may be squeezed,
+     * so this is the one to save.
+     */
+    QByteArray GetHeldLayout() const { return m_holding ? m_heldLayout : QByteArray(); }
+
+
+    /**
+     * @brief Turn a captured dock back into a normal one, floating on its own
+     * @param place Where to leave it, or empty for just off the MultiDock's corner
+     */
+    void TakeOutDock(QDockWidget* dock, QRect place = QRect());
+
+    /**
+     * @brief Capture a dock that was dragged in: below the others when there is
+     *        more height than width, beside them otherwise
+     */
+    void TakeInDock(QDockWidget* dock);
+
+    bool DocksLocked() const { return m_docksLocked; }
 
 public slots:
     /**
@@ -107,6 +151,7 @@ public slots:
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
+    bool event(QEvent* event) override;
 
 private slots:
 
@@ -132,13 +177,25 @@ private:
 
     void ConnectDockSignals(QDockWidget* dock);
     void DisconnectDockSignals(QDockWidget* dock);
+    void TakeOutWhenDropped(QDockWidget* dock);
     void applyDockFeatures(bool locked);
+    void EndHold();
+    void RestoreHeldLayout();
 
     QString m_multiDockId;
 
     QHash<DockId, CapturedDock> m_capturedDocks;
     QMap<QDockWidget*, QMetaObject::Connection> m_visibilityConnections;
+    QMap<QDockWidget*, QMetaObject::Connection> m_toggleConnections;
+    QMap<QDockWidget*, QMetaObject::Connection> m_floatConnections;
     bool m_docksLocked;
+
+    bool m_holding = false;
+    bool m_endHoldOnceSeen = false;
+    QByteArray m_heldLayout; // empty until one is restored, or once it is out of date
+    QSize m_heldSize;        // the size it was last put back at
+    QTimer m_holdTimer;      // ends the hold
+    QTimer m_restoreTimer;   // gathers up a run of size changes
     
     // Removed timers - we save on OBS shutdown instead
 };

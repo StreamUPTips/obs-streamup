@@ -9,11 +9,9 @@ This plugin is completely free and open-source. Your support helps us continue d
 - **Ongoing Development:** New features, bug fixes, and platform compatibility
 - **Community Support:** Discord help, documentation, and user assistance
 
-## Monthly Supporter Benefits
+## StreamUP Premium
 
-- **Tier 1 (£5/month):** StreamUP Product Pass - Full access to all products + Discord role + Priority support
-- **Tier 2 (£10/month):** StreamUP All Access Pass - Everything from Tier 1 + Early releases + Budget-friendly access
-- **Tier 3 (£25/month):** StreamUP Gold Supporter - Early access + Name in credits + Monthly giveaways + Exclusive Discord role
+StreamUP Premium is the monthly membership. See what each tier includes at [StreamUP.tips/premium](https://streamup.tips/premium).
 
 ---
 
@@ -26,4 +24,4 @@ We'd like to give special recognition to our amazing supporters:
 
 ---
 
-Your support keeps our **daily plugin monitoring service** running and helps us deliver premium StreamUP products. Visit our [Patreon](https://www.patreon.com/streamup) or [Ko-Fi](https://ko-fi.com/streamup) page for full details.
+Your support keeps our **daily plugin monitoring service** running and helps us make new StreamUP products.

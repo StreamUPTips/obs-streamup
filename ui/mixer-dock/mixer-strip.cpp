@@ -76,6 +76,18 @@ bool privateFlag(obs_source_t *source, const char *key)
 	return value;
 }
 
+// The band reading: the level, with an arrow when it is outside the band, so
+// it does not lean on colour alone.
+QString bandReading(BandVerdict verdict, int level)
+{
+	const QString number = QString::number(level).replace('-', QChar(0x2212));
+	if (verdict == BandVerdict::Loud)
+		return QChar(0x25B2) + QStringLiteral(" ") + number;
+	if (verdict == BandVerdict::Quiet)
+		return QChar(0x25BC) + QStringLiteral(" ") + number;
+	return number;
+}
+
 // OBS's own test: no audio tracks, and not a Monitor Only source (which is
 // meant to be heard locally only).
 bool isUnassigned(obs_source_t *source)
@@ -156,6 +168,11 @@ MixerStrip::MixerStrip(obs_source_t *source, bool vertical, QWidget *parent)
 	m_volLabel->setIndent(0);
 	m_volLabel->setObjectName("volLabel");
 
+	m_bandLabel = new QLabel(this);
+	m_bandLabel->setObjectName("streamupBandLabel");
+	m_bandLabel->setIndent(0);
+	m_bandLabel->hide();
+
 	m_slider = new MixerSlider(m_fader, Qt::Horizontal, this);
 	m_slider->setMinimum(0);
 	m_slider->setMaximum(int(STREAMUP_FADER_PRECISION));
@@ -198,6 +215,10 @@ MixerStrip::MixerStrip(obs_source_t *source, bool vertical, QWidget *parent)
 	m_name->setFullText(QString::fromUtf8(obs_source_get_name(m_source)));
 	changeVolume();
 	processMixerState();
+
+	m_bandTimer.setInterval(250);
+	connect(&m_bandTimer, &QTimer::timeout, this, &MixerStrip::updateBandLabel);
+	refreshSoundBand();
 
 	// The StreamUP theme's mixer tweak adjusts OBS's own channels; give these
 	// the same treatment so they keep matching.
@@ -251,6 +272,7 @@ void MixerStrip::buildVertical()
 	m_name->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
 	m_category->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
 	m_volLabel->setAlignment(Qt::AlignLeft);
+	m_bandLabel->setAlignment(Qt::AlignCenter);
 
 	categoryLayout->setAlignment(Qt::AlignCenter);
 	nameLayout->setAlignment(Qt::AlignCenter);
@@ -287,14 +309,16 @@ void MixerStrip::buildVertical()
 	layout->addItem(categoryLayout);
 	layout->addItem(nameLayout);
 	layout->addItem(volLayout);
+	layout->addWidget(m_bandLabel);
 	layout->addWidget(meterFrame);
 	layout->addItem(controlLayout);
 
 	layout->setStretch(0, 0);
 	layout->setStretch(1, 0);
 	layout->setStretch(2, 0);
-	layout->setStretch(3, 1);
-	layout->setStretch(4, 0);
+	layout->setStretch(3, 0);
+	layout->setStretch(4, 1);
+	layout->setStretch(5, 0);
 
 	m_meter->setFocusProxy(m_slider);
 	setLayout(layout);
@@ -333,12 +357,18 @@ void MixerStrip::buildHorizontal()
 	m_volLabel->setMinimumWidth(m_volLabel->fontMetrics().horizontalAdvance(QStringLiteral("-100.0 dB")));
 	m_volLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
+	// Room for the longest reading, so the row does not shift as it changes.
+	m_bandLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+	m_bandLabel->setMinimumWidth(m_bandLabel->fontMetrics().horizontalAdvance(bandReading(BandVerdict::Loud, -60)) + 8);
+	m_bandLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
 	topLayout->setContentsMargins(0, 0, 0, 0);
 	topLayout->setSpacing(0);
 	topLayout->addWidget(m_mute);
 	topLayout->addWidget(m_monitor);
 	topLayout->addWidget(m_name);
 	topLayout->addStretch(1);
+	topLayout->addWidget(m_bandLabel);
 	topLayout->addWidget(m_category, 0, Qt::AlignVCenter);
 	topLayout->addWidget(m_volLabel);
 
@@ -359,6 +389,62 @@ void MixerStrip::buildHorizontal()
 void MixerStrip::refreshMeterColours()
 {
 	m_meter->refreshColors();
+}
+
+void MixerStrip::refreshSoundBand()
+{
+	m_band = readSoundBand(m_source);
+	m_verdict = BandVerdict::None;
+	m_meter->setSoundBand(m_band);
+	if (!m_vertical)
+		m_bandLabel->setVisible(m_band.on);
+	if (m_band.on)
+		m_bandTimer.start();
+	else
+		m_bandTimer.stop();
+	updateBandLabel();
+}
+
+void MixerStrip::setBandLineShown(bool shown)
+{
+	if (m_vertical)
+		m_bandLabel->setVisible(shown);
+}
+
+void MixerStrip::updateBandLabel()
+{
+	// Nothing to say about a source that is not reaching the stream.
+	const auto level = m_band.on && m_active && !m_mute->isChecked() ? m_meter->recentLevel() : std::nullopt;
+	m_verdict = level ? judgeBand(m_band, *level, m_verdict) : BandVerdict::None;
+
+	const int shown = level ? int(std::lround(*level)) : 0;
+	const QString text = level ? bandReading(m_verdict, shown) : QString();
+	if (m_bandLabel->text() != text)
+		m_bandLabel->setText(text);
+
+	const char *tip = m_verdict == BandVerdict::Loud    ? "Mixer.Bands.TipLoud"
+			  : m_verdict == BandVerdict::Quiet ? "Mixer.Bands.TipQuiet"
+			  : m_verdict == BandVerdict::Good  ? "Mixer.Bands.TipGood"
+							    : nullptr;
+	const QString words = tip ? QString::fromUtf8(obs_module_text(tip)).arg(shown).arg(m_band.low).arg(m_band.high)
+				  : QString();
+	if (m_bandLabel->toolTip() != words) {
+		m_bandLabel->setToolTip(words);
+		m_bandLabel->setAccessibleName(words);
+	}
+
+	const QColor colour = m_verdict == BandVerdict::Loud    ? m_meter->loudColor()
+			      : m_verdict == BandVerdict::Quiet ? m_meter->quietColor()
+								: m_meter->goodColor();
+	const QString style = QStringLiteral("QLabel{color:%1;%2}")
+				      .arg(colour.name(), m_verdict == BandVerdict::Loud ||
+								  m_verdict == BandVerdict::Quiet
+							  ? QStringLiteral("font-weight:700;")
+							  : QString());
+	if (m_bandStyle != style) {
+		m_bandStyle = style;
+		m_bandLabel->setStyleSheet(style);
+	}
 }
 
 void MixerStrip::applyMeterSettings()

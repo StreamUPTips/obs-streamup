@@ -23,6 +23,12 @@
 // by the OBS Project contributors and Taylor Giampaolo), trimmed to what the
 // dock needs and moved onto the public libobs and frontend APIs.
 
+#include "sound-bands.hpp"
+
+#include <util/platform.h>
+
+#include <optional>
+
 #include <obs.h>
 
 #include <QAbstractButton>
@@ -109,6 +115,15 @@ public:
 	void refreshColors();
 	QRect getBarRect() const;
 
+	// StreamUP's own addition: the band the sound should sit in, drawn on the
+	// meter, and how loud the source has been over the last few seconds.
+	void setSoundBand(const StreamUP::Mixer::SoundBand &band);
+	std::optional<float> recentLevel() { return m_recent.level(os_gettime_ns()); }
+	// The bar colours in use, with OBS's accessibility colours applied.
+	QColor goodColor() const { return foregroundNominalColor; }
+	QColor quietColor() const { return foregroundWarningColor; }
+	QColor loudColor() const { return foregroundErrorColor; }
+
 	QColor getBackgroundNominalColor() const { return p_backgroundNominalColor; }
 	void setBackgroundNominalColor(QColor c);
 	QColor getBackgroundWarningColor() const { return p_backgroundWarningColor; }
@@ -167,6 +182,9 @@ private:
 	void paintVTicks(QPainter &painter, int x, int y, int height);
 	void updateTickLabelTokenSize();
 	void updateBackgroundCache(bool force = false);
+
+	StreamUP::Mixer::SoundBand m_band;
+	StreamUP::Mixer::LevelTracker m_recent;
 
 	QMutex dataMutex;
 	uint64_t currentLastUpdateTime{0};

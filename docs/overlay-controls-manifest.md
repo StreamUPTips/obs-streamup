@@ -278,6 +278,23 @@ opens the link. Fonts used by OBS text sources are found on their own; the
 list adds a link for those and covers fonts used in places StreamUP cannot
 see, such as ProText.
 
+## Presets
+
+A preset in the manifest's `presets` sets every control it names. Look controls
+it does not name (colours, sliders, toggles, layout) go back to the product's
+default.
+
+Images, text, channel names and fonts (with their size, bold and italic) are
+the user's own. A preset only changes them when it names them:
+
+- Leave them out of a colour preset and the user keeps their logo and words.
+- Name one, for example `"values": { "text": "BRB" }`, and the preset sets it.
+  The next built-in preset that does not name it puts the product's default
+  back, unless the user has changed it since.
+
+Presets users save themselves hold every control, so they restore everything.
+**Reset all** puts everything back.
+
 ## My Products
 
 **StreamUP > My Products…** lists every StreamUP product in the current scene

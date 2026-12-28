@@ -28,7 +28,7 @@
 #include <QTreeWidget>
 #include <map>
 #include <functional>
-#include <obs.h>
+#include <obs.hpp>
 #include <obs-frontend-api.h>
 #include "../settings-manager.hpp"
 
@@ -95,6 +95,9 @@ public:
     // Tab trees are saved as JSON, since they are nested. The old flat text
     // format is still read once, so tabs made before this survive the upgrade.
     void saveQuickTabs(const QString &configDir, const QString &sceneCollectionName);
+    void saveRecentScenes();
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void queueSceneListRefresh();
     void loadQuickTabs(const QString &configDir, const QString &sceneCollectionName);
     bool loadLegacyQuickTabs(const QString &path);
     void LoadConfiguration();
@@ -360,6 +363,8 @@ public:
     // Configuration
     QString m_configKey;
     QTimer *m_saveTimer;
+    QTimer *m_recentSaveTimer = nullptr; // the Recent list alone, see saveRecentScenes()
+    QTimer *m_refreshTimer = nullptr;    // one scene list rebuild for a burst of changes
 
     // Clipboard for filters
     obs_weak_source_t *m_copyFiltersSource;
@@ -586,8 +591,9 @@ private:
     obs_data_array_t *createFolderArray(QStandardItem &parent);
     void loadFolderArray(obs_data_array_t *folder_array, QStandardItem &parent);
 
-    // DigitOtter-style scene tracking
-    using source_map_t = std::map<obs_weak_source_t*, QStandardItem*>;
+    // DigitOtter-style scene tracking. The map and each row hold their own
+    // reference to the scene, so neither has to know when the other lets go.
+    using source_map_t = std::map<OBSWeakSource, QStandardItem*>;
     source_map_t m_scenesInTree;
 
     CanvasType m_canvasType;
@@ -655,7 +661,6 @@ private:
 class SceneTreeItem : public QStandardItem {
 public:
     explicit SceneTreeItem(const QString &sceneName, obs_weak_source_t *weak_source);
-    ~SceneTreeItem();
 
     int type() const override { return UserType + 2; }
     bool isScene() const { return true; }
@@ -671,7 +676,7 @@ private:
     void setupSceneItem();
     void updateFromObs();
 
-    obs_weak_source_t* m_weakSource;
+    OBSWeakSource m_weakSource;
 };
 
 // Paints the flat Favourites / Recent rows exactly as CustomColorDelegate paints

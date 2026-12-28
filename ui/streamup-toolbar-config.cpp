@@ -73,6 +73,8 @@ void CustomSpacerItem::fromJson(const QJsonObject& json) {
 QJsonObject DockButtonItem::toJson() const {
     QJsonObject obj = ToolbarItem::toJson();
     obj["dockButtonType"] = dockButtonType;
+    if (!target.isEmpty())
+        obj["target"] = target;
     obj["name"] = name;
     obj["iconPath"] = iconPath;
     obj["tooltip"] = tooltip;
@@ -82,6 +84,7 @@ QJsonObject DockButtonItem::toJson() const {
 void DockButtonItem::fromJson(const QJsonObject& json) {
     ToolbarItem::fromJson(json);
     dockButtonType = json["dockButtonType"].toString();
+    target = json["target"].toString();
     name = json["name"].toString();
     iconPath = json["iconPath"].toString();
     tooltip = json["tooltip"].toString();

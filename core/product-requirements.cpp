@@ -164,11 +164,11 @@ void CollectTypes(const QJsonValue &node, std::set<std::string> &used, std::set<
 			CollectTypes(it.value(), used, unregistered);
 }
 
-std::string InstalledVersion(const char *logPath, const std::string &searchString)
+std::string InstalledVersion(const std::string &log, const std::string &searchString)
 {
-	if (!logPath || searchString.empty() || pm::IsUpdateCheckSkipped(searchString))
+	if (pm::IsUpdateCheckSkipped(searchString))
 		return std::string();
-	return pm::SearchStringInFileForVersion(logPath, searchString.c_str());
+	return pm::FindVersionInLog(log, searchString);
 }
 
 void AddMissing(Result &r, pm::PluginRow row)
@@ -222,9 +222,9 @@ Result Check(const QString &path)
 	}
 
 	const auto allPlugins = StreamUP::GetAllPlugins();
-	char *logPath = StreamUP::PathUtils::GetOBSLogPath();
-	const std::map<std::string, bool> disabledModules =
-		logPath ? pm::SearchDisabledModulesInLogFile(logPath) : std::map<std::string, bool>();
+	std::string log; // stays empty without a log, and then nothing is found in it
+	pm::ReadCurrentOBSLog(log);
+	const std::map<std::string, bool> disabledModules = pm::FindDisabledModules(log);
 
 	// A missing plugin that is installed but switched off needs a toggle,
 	// not a download.
@@ -275,7 +275,7 @@ Result Check(const QString &path)
 		auto it = allPlugins.find(name);
 		if (it == allPlugins.end())
 			continue;
-		const std::string installed = InstalledVersion(logPath, it->second.searchString);
+		const std::string installed = InstalledVersion(log, it->second.searchString);
 		if (!installed.empty() && installed != it->second.version &&
 		    VersionUtils::IsVersionLessThan(installed, it->second.version))
 			AddOutdated(r, pm::RowForListedPlugin(name, installed));
@@ -310,7 +310,7 @@ Result Check(const QString &path)
 				row.downloadUrl = url;
 		}
 		row.requiredVersion = minVersion;
-		const std::string installed = InstalledVersion(logPath, search);
+		const std::string installed = InstalledVersion(log, search);
 		if (installed.empty()) {
 			bool safeMode = false;
 			if (disabledFor(name, &safeMode))
@@ -323,8 +323,6 @@ Result Check(const QString &path)
 			AddOutdated(r, row);
 		}
 	}
-	if (logPath)
-		bfree(logPath);
 
 	std::string types;
 	for (const std::string &id : r.usedTypes)

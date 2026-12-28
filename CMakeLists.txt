@@ -165,6 +165,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 target_sources(${PROJECT_NAME} PRIVATE
   sources/adjustment-layer.hpp
   sources/adjustment-layer.cpp
+  sources/source-icon.hpp
   sources/placeholder.hpp
   sources/placeholder.cpp)
 
@@ -239,6 +240,8 @@ target_sources(${PROJECT_NAME} PRIVATE
   ui/scene-organiser/scene-organiser-collection-data.cpp
   ui/mixer-dock/mixer-dock.hpp
   ui/mixer-dock/mixer-dock.cpp
+  ui/mixer-dock/sound-bands.hpp
+  ui/mixer-dock/sound-bands.cpp
   ui/mixer-dock/mixer-strip.hpp
   ui/mixer-dock/mixer-strip.cpp
   ui/mixer-dock/mixer-native-widgets.hpp
@@ -250,6 +253,11 @@ target_sources(${PROJECT_NAME} PRIVATE
   ui/streamup-toolbar-geometry.hpp
   ui/streamup-toolbar-builder.hpp
   ui/streamup-toolbar-builder.cpp
+  ui/plugin-shortcuts.hpp
+  ui/plugin-shortcuts.cpp
+  ui/toolbar-shortcut-button.hpp
+  ui/source-picker.hpp
+  ui/source-picker.cpp
   ui/streamup-toolbar-status.hpp
   ui/streamup-toolbar-status.cpp
   ui/streamup-toolbar-editor.hpp
@@ -286,6 +294,8 @@ target_sources(${PROJECT_NAME} PRIVATE
   multidock/inner_dock_host.cpp
   multidock/add_dock_dialog.hpp
   multidock/add_dock_dialog.cpp
+  multidock/dock_drop_in.hpp
+  multidock/dock_drop_in.cpp
   multidock/multidock_dock.hpp
   multidock/multidock_dock.cpp
   multidock/multidock_manager.hpp
@@ -359,6 +369,7 @@ source_group("Utilities" FILES
 source_group("Sources" FILES
   sources/adjustment-layer.hpp
   sources/adjustment-layer.cpp
+  sources/source-icon.hpp
   sources/placeholder.hpp
   sources/placeholder.cpp)
 
@@ -436,6 +447,8 @@ source_group("UI\\Scene Organiser" FILES
 source_group("UI\\Mixer" FILES
   ui/mixer-dock/mixer-dock.hpp
   ui/mixer-dock/mixer-dock.cpp
+  ui/mixer-dock/sound-bands.hpp
+  ui/mixer-dock/sound-bands.cpp
   ui/mixer-dock/mixer-strip.hpp
   ui/mixer-dock/mixer-strip.cpp
   ui/mixer-dock/mixer-native-widgets.hpp
@@ -449,6 +462,11 @@ source_group("UI\\Toolbar" FILES
   ui/streamup-toolbar-geometry.hpp
   ui/streamup-toolbar-builder.hpp
   ui/streamup-toolbar-builder.cpp
+  ui/plugin-shortcuts.hpp
+  ui/plugin-shortcuts.cpp
+  ui/toolbar-shortcut-button.hpp
+  ui/source-picker.hpp
+  ui/source-picker.cpp
   ui/streamup-toolbar-status.hpp
   ui/streamup-toolbar-status.cpp
   ui/streamup-toolbar-editor.hpp
@@ -483,6 +501,8 @@ source_group("MultiDock" FILES
   multidock/inner_dock_host.cpp
   multidock/add_dock_dialog.hpp
   multidock/add_dock_dialog.cpp
+  multidock/dock_drop_in.hpp
+  multidock/dock_drop_in.cpp
   multidock/multidock_dock.hpp
   multidock/multidock_dock.cpp
   multidock/multidock_manager.hpp

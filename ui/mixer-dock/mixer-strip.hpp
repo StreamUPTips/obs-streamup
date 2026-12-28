@@ -20,6 +20,7 @@
 #include <QPoint>
 #include <QPushButton>
 #include <QString>
+#include <QTimer>
 
 class QLabel;
 
@@ -53,6 +54,14 @@ public:
 	void applyMeterSettings();
 	void refreshMeterColours();
 
+	// The sound band, re-read from the source after a change.
+	const SoundBand &soundBand() const { return m_band; }
+	void refreshSoundBand();
+	std::optional<float> recentLevel() const { return m_meter->recentLevel(); }
+	// An upright channel shows its band reading on a line of its own. Every
+	// channel keeps that line while any has a band, so the meters line up.
+	void setBandLineShown(bool shown);
+
 signals:
 	void dragRequested(StreamUP::Mixer::MixerStrip *strip);
 	void menuRequested(StreamUP::Mixer::MixerStrip *strip, const QPoint &globalPos);
@@ -81,6 +90,7 @@ private:
 	void updateText();
 	void processMixerState(int knownMonitoringType = -1);
 	void updateCategoryLabel();
+	void updateBandLabel();
 	void updateAccessibleNames();
 	void handleMuteButton(bool mute);
 	void handleMonitorButton(bool enable);
@@ -109,6 +119,11 @@ private:
 	QPushButton *m_mute = nullptr;
 	QPushButton *m_monitor = nullptr;
 	QLabel *m_volLabel = nullptr;
+	QLabel *m_bandLabel = nullptr;
+	SoundBand m_band;
+	BandVerdict m_verdict = BandVerdict::None;
+	QString m_bandStyle;
+	QTimer m_bandTimer;
 	MixerSlider *m_slider = nullptr;
 	::VolumeMeter *m_meter = nullptr;
 

@@ -1,4 +1,6 @@
 #include "multidock_utils.hpp"
+#include "../ui/ui-helpers.hpp"
+#include <streamup/ui/gallery-style.hpp>
 #include <streamup/debug-logger.hpp>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -217,6 +219,53 @@ bool IsMultiDockContainer(QDockWidget* dock)
     }
     
     return false;
+}
+
+QDockWidget* OuterDockOf(const QWidget* dock)
+{
+    if (!dock) {
+        return nullptr;
+    }
+    for (QWidget* w = dock->parentWidget(); w; w = w->parentWidget()) {
+        if (auto* outer = qobject_cast<QDockWidget*>(w)) {
+            return outer;
+        }
+    }
+    return nullptr;
+}
+
+void EnsureUsableSize(QDockWidget* outer)
+{
+    QMainWindow* mainWindow = GetObsMainWindow();
+    if (!outer || !mainWindow || !outer->isFloating()) {
+        return;
+    }
+    const int small = StreamUP::UIStyles::S(200);
+    if (outer->width() >= small || outer->height() >= small) {
+        return;
+    }
+    outer->resize(qMin(520, mainWindow->width() / 2), qMin(420, mainWindow->height() / 2));
+    StreamUP::UIHelpers::PlaceOverMainWindow(outer, false);
+}
+
+void RevealDock(QDockWidget* dock)
+{
+    if (!dock) {
+        return;
+    }
+    if (QDockWidget* outer = OuterDockOf(dock)) {
+        outer->show();
+        EnsureUsableSize(outer);
+        outer->raise();
+        if (outer->isFloating()) {
+            outer->activateWindow();
+        }
+    }
+    dock->show();
+    dock->raise();
+    if (dock->isFloating()) {
+        dock->activateWindow();
+    }
 }
 
 } // namespace MultiDock

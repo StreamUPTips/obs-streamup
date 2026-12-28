@@ -5,6 +5,7 @@
 #include "plugin-manager.hpp"
 #include "../multidock/multidock_dialogs.hpp"
 #include "../multidock/multidock_manager.hpp"
+#include "../multidock/multidock_utils.hpp"
 #include "../ui/hotkey-manager.hpp"
 #include "../ui/my-products-window.hpp"
 #include "../ui/settings-manager.hpp"
@@ -164,12 +165,8 @@ void RaiseDock(const char *objectName)
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	if (!main)
 		return;
-	if (auto *dock = main->findChild<QDockWidget *>(QString::fromUtf8(objectName))) {
-		dock->setVisible(true);
-		dock->raise();
-		if (dock->isFloating())
-			dock->activateWindow();
-	}
+	if (auto *dock = main->findChild<QDockWidget *>(QString::fromUtf8(objectName)))
+		MultiDock::RevealDock(dock);
 }
 
 } // namespace
@@ -287,8 +284,7 @@ void ShowMe(const QString &id)
 			for (QDockWidget *d : main->findChildren<QDockWidget *>()) {
 				if (d->windowTitle().contains(want, Qt::CaseInsensitive) &&
 				    !d->objectName().startsWith("StreamUP")) {
-					d->setVisible(true);
-					d->raise();
+					MultiDock::RevealDock(d);
 					break;
 				}
 			}

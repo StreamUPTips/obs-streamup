@@ -19,6 +19,18 @@
 		<file>images/icons/ui/status-message-light.svg</file>
 		<file>images/icons/ui/status-message-dark.svg</file>
 
+		<!-- Plugin Shortcut Icons -->
+		<file>images/icons/ui/plugin-pick-dark.svg</file>
+		<file>images/icons/ui/plugin-pick-light.svg</file>
+		<file>images/icons/ui/plugin-note-dark.svg</file>
+		<file>images/icons/ui/plugin-note-light.svg</file>
+		<file>images/icons/ui/plugin-hotkey-display-light.svg</file>
+		<file>images/icons/ui/plugin-hotkey-display-dark.svg</file>
+		<file>images/icons/ui/plugin-chapter-marker-light.svg</file>
+		<file>images/icons/ui/plugin-chapter-marker-dark.svg</file>
+		<file>images/icons/ui/plugin-source-explorer-light.svg</file>
+		<file>images/icons/ui/plugin-source-explorer-dark.svg</file>
+
 		<!-- Streaming Icons -->
 
 		<!-- Recording Icons -->

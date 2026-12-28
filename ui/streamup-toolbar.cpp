@@ -12,6 +12,8 @@
 #include "streamup-toolbar-status.hpp"
 #include "theme-enhancements.hpp"
 #include "obs-hotkey-manager.hpp"
+#include "plugin-shortcuts.hpp"
+#include "toolbar-shortcut-button.hpp"
 #include "../obs-websocket-api.h"
 #include <QGuiApplication>
 #include <QScreen>
@@ -31,6 +33,7 @@
 #include <QFile>
 #include <QTimer>
 #include <util/config-file.h>
+#include <util/dstr.h>
 
 namespace su = StreamUP::UIStyles;
 
@@ -53,6 +56,13 @@ StreamUPToolbar::StreamUPToolbar(QWidget *parent) : QToolBar(parent),
 	m_updateBatchTimer->setSingleShot(true);
 	m_updateBatchTimer->setInterval(50); // 50ms batching delay
 	connect(m_updateBatchTimer, &QTimer::timeout, this, &StreamUPToolbar::processBatchedUpdates);
+
+	m_pluginShortcutTimer = new QTimer(this);
+	m_pluginShortcutTimer->setInterval(500);
+	connect(m_pluginShortcutTimer, &QTimer::timeout, this, [this]() {
+		if (isVisible())
+			updatePluginShortcuts();
+	});
 
 	// Setup context menu
 	contextMenu = new QMenu(this);
@@ -159,42 +169,37 @@ void StreamUPToolbar::updateToolbarStyling()
 	setStyleSheet("");
 }
 
-bool StreamUPToolbar::isReplayBufferAvailable()
+// "Mode" is a word, "Simple" or "Advanced", not a yes or no.
+static bool advancedOutput(config_t *config)
 {
-	// Check configuration to see if replay buffer is enabled
-	config_t* config = obs_frontend_get_profile_config();
-	if (!config) return false;
-	
-	// Check if using simple or advanced output mode
-	bool advancedMode = config_get_bool(config, "Output", "Mode");
-	
-	if (!advancedMode) {
-		// Simple output mode - check if replay buffer is enabled
-		return config_get_bool(config, "SimpleOutput", "RecRB");
-	} else {
-		// Advanced output mode - check if replay buffer is enabled
-		return config_get_bool(config, "AdvOut", "RecRB");
-	}
+	const char *mode = config_get_string(config, "Output", "Mode");
+	return mode && astrcmpi(mode, "Advanced") == 0;
 }
 
+bool StreamUPToolbar::isReplayBufferAvailable()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	return config && config_get_bool(config, advancedOutput(config) ? "AdvOut" : "SimpleOutput", "RecRB");
+}
+
+// The same rule as OBSBasic::UpdateIsRecordingPausable: a recording that shares
+// the stream's encoder cannot be paused.
 bool StreamUPToolbar::isRecordingPausable()
 {
-	// Check configuration to determine if recording is pausable
-	config_t* config = obs_frontend_get_profile_config();
-	if (!config) return false;
-	
-	// Check if using simple or advanced output mode
-	bool advancedMode = config_get_bool(config, "Output", "Mode");
-	
-	if (!advancedMode) {
-		// Simple output mode - check if quality is not "Stream" (shared encoder)
-		const char* quality = config_get_string(config, "SimpleOutput", "RecQuality");
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return false;
+
+	if (!advancedOutput(config)) {
+		const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
 		return quality && strcmp(quality, "Stream") != 0;
-	} else {
-		// Advanced output mode - more complex logic, but generally pausable unless using stream encoder
-		// For now, assume advanced mode recordings are generally pausable
-		return true;
 	}
+
+	const char *type = config_get_string(config, "AdvOut", "RecType");
+	if (type && astrcmpi(type, "FFmpeg") == 0)
+		return !config_get_bool(config, "AdvOut", "FFOutputToFile");
+	const char *encoder = config_get_string(config, "AdvOut", "RecEncoder");
+	return encoder && astrcmpi(encoder, "none") != 0;
 }
 
 void StreamUPToolbar::updateButtonVisibility()
@@ -539,6 +544,57 @@ void StreamUPToolbar::updateDockButtonIcons()
 	}
 }
 
+void StreamUPToolbar::updatePluginShortcuts(bool withIcons)
+{
+	// The live buttons do not exist while the editor is on the bar.
+	if (editModeActive || isReconstructingUI || m_shuttingDown)
+		return;
+
+	bool any = false;
+	for (QToolButton *button : std::as_const(dynamicButtons)) {
+		const QString type = button ? button->property("dockActionType").toString() : QString();
+		const auto *shortcut = StreamUP::PluginShortcuts::find(type);
+		if (!shortcut && !StreamUP::PluginShortcuts::isAction(type))
+			continue;
+		any = true;
+
+		StreamUP::PluginShortcuts::State now;
+		QString icon;
+		if (shortcut) {
+			now = StreamUP::PluginShortcuts::state(*shortcut);
+			icon = QString::fromLatin1(shortcut->icon);
+		} else {
+			const auto action = StreamUP::PluginShortcuts::action(
+				type, button->property("dockActionTarget").toString(),
+				button->property("dockActionName").toString());
+			now = {action.available, action.enabled, action.checked, action.tooltip};
+			icon = action.icon;
+			auto *plugin = static_cast<StreamUP::ToolbarShortcutButton *>(button);
+			button->setCheckable(action.checkable);
+			plugin->setLabel(action.showLabel ? action.label : QString());
+		}
+		if (button->isHidden() == now.available)
+			button->setVisible(now.available);
+		// A plugin's own button keeps its menu when its press can't work yet.
+		if (shortcut)
+			static_cast<StreamUP::ToolbarShortcutButton *>(button)->setMainEnabled(now.enabled);
+		else
+			button->setEnabled(now.enabled);
+		if (button->isCheckable())
+			button->setChecked(now.checked);
+		if (button->toolTip() != now.tooltip)
+			button->setToolTip(now.tooltip);
+		if (withIcons)
+			button->setIcon(getCachedIcon(icon));
+	}
+
+	// Nothing to watch, nothing running.
+	if (!any)
+		m_pluginShortcutTimer->stop();
+	else if (!m_pluginShortcutTimer->isActive())
+		m_pluginShortcutTimer->start();
+}
+
 void StreamUPToolbar::updateAllButtons()
 {
 	// The live buttons do not exist while the editor is on the bar.
@@ -583,6 +639,12 @@ void StreamUPToolbar::OnFrontendEvent(enum obs_frontend_event event, void *data)
 		toolbar->updateButtonVisibility();
 		toolbar->updateIconsForTheme();
 		toolbar->scheduleUpdate();
+		break;
+
+	case OBS_FRONTEND_EVENT_EXIT:
+		// The other plugins are about to go, so stop asking them anything.
+		toolbar->m_shuttingDown = true;
+		toolbar->m_pluginShortcutTimer->stop();
 		break;
 
 	case OBS_FRONTEND_EVENT_THEME_CHANGED:
@@ -720,6 +782,8 @@ void StreamUPToolbar::updateButtonStatesEfficiently()
 					       : obs_module_text("Toolbar.Tooltip.EnableStudioMode"));
 	}
 
+	updatePluginShortcuts();
+
 	StreamUP::DebugLogger::LogDebug("Toolbar", "Batch Update", "Completed efficient button state update");
 }
 
@@ -779,6 +843,7 @@ void StreamUPToolbar::updateIconsForTheme()
 
 	// Update dock button icons for theme change
 	updateDockButtonIcons();
+	updatePluginShortcuts(true);
 }
 
 void StreamUPToolbar::updatePositionAwareTheme()
@@ -1206,16 +1271,24 @@ void StreamUPToolbar::applySizeClass()
 	// floors, so the icon sat half a pixel up and left. Keep the gap round the
 	// icon a multiple of 4 px, so it splits evenly at 100%, 150% and 200%.
 	for (QToolButton *b : buttons) {
-		if (!b || b->toolButtonStyle() != Qt::ToolButtonIconOnly || b->icon().isNull())
+		if (!b || b->toolButtonStyle() == Qt::ToolButtonTextOnly || b->icon().isNull())
 			continue;
+		const auto *plugin = dynamic_cast<StreamUP::ToolbarShortcutButton *>(b);
+		const QSize arrow = plugin ? plugin->arrowExtra() : QSize(0, 0);
 		b->setMinimumSize(0, 0);
 		b->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
 		const QSize icon = b->iconSize();
-		const QSize hint = b->sizeHint();
+		const QSize hint = b->sizeHint() - arrow;
 		auto even = [](int gap) { return std::max(4, int(std::lround(gap / 4.0)) * 4); };
+		if (b->toolButtonStyle() == Qt::ToolButtonTextBesideIcon) {
+			// A name makes it wider, never taller.
+			b->setFixedHeight(icon.height() + even(hint.height() - icon.height()));
+			b->setMinimumWidth(b->sizeHint().width());
+			continue;
+		}
 		const int side = std::max(icon.width() + even(hint.width() - icon.width()),
 					  icon.height() + even(hint.height() - icon.height()));
-		b->setFixedSize(side, side);
+		b->setFixedSize(QSize(side, side) + arrow);
 	}
 
 	// Layout may need to re-measure after icon size change
@@ -1387,7 +1460,14 @@ void StreamUPToolbar::setupDynamicUI()
 
 QToolButton* StreamUPToolbar::createButtonFromConfig(std::shared_ptr<StreamUP::ToolbarConfig::ToolbarItem> item)
 {
-	QToolButton* button = new QToolButton(centralWidget);
+	QToolButton* button = nullptr;
+	if (item->type == StreamUP::ToolbarConfig::ItemType::DockButton) {
+		const QString type = std::static_pointer_cast<StreamUP::ToolbarConfig::DockButtonItem>(item)->dockButtonType;
+		if (StreamUP::PluginShortcuts::find(type) || StreamUP::PluginShortcuts::isAction(type))
+			button = new StreamUP::ToolbarShortcutButton(isVerticalOrientation(), centralWidget);
+	}
+	if (!button)
+		button = new QToolButton(centralWidget);
 
 	// Icon size inherited from QToolBar::iconSize() which is set by OBS theme
 	button->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -1484,6 +1564,36 @@ QToolButton* StreamUPToolbar::createButtonFromConfig(std::shared_ptr<StreamUP::T
 		// Store dock action type in button's property
 		button->setProperty("dockActionType", dockItem->dockButtonType);
 		connect(button, &QToolButton::clicked, this, &StreamUPToolbar::onDockButtonClicked);
+
+		if (const auto *shortcut = StreamUP::PluginShortcuts::find(dockItem->dockButtonType)) {
+			// Hidden until its plugin is known to be here. Other plugins can
+			// load after this one.
+			button->setVisible(false);
+			button->setCheckable(StreamUP::PluginShortcuts::checkable(*shortcut));
+			button->setContextMenuPolicy(Qt::CustomContextMenu);
+			connect(button, &QWidget::customContextMenuRequested, this, [this, button, shortcut](const QPoint &pos) {
+				auto *menu = new QMenu(this);
+				menu->setAttribute(Qt::WA_DeleteOnClose);
+				StreamUP::PluginShortcuts::fillQuickMenu(*shortcut, menu);
+				menu->addSeparator();
+				menu->addActions(contextMenu->actions());
+				menu->popup(button->mapToGlobal(pos));
+			});
+			auto *plugin = static_cast<StreamUP::ToolbarShortcutButton *>(button);
+			plugin->setArrow(true);
+			plugin->onArrow = [button, shortcut]() {
+				StreamUP::PluginShortcuts::showQuickMenu(*shortcut, button);
+			};
+		} else if (StreamUP::PluginShortcuts::isAction(dockItem->dockButtonType)) {
+			button->setVisible(false);
+			button->setProperty("dockActionTarget", dockItem->target);
+			button->setProperty("dockActionName", dockItem->name);
+			if (!dockItem->target.isEmpty())
+				static_cast<StreamUP::ToolbarShortcutButton *>(button)->setLabel(dockItem->name);
+		} else if (dockItem->dockButtonType.startsWith(QLatin1String("plugin_"))) {
+			// Added by a version that knows a plugin this one does not.
+			button->setVisible(false);
+		}
 	} else if (item->type == StreamUP::ToolbarConfig::ItemType::HotkeyButton) {
 		auto hotkeyItem = std::static_pointer_cast<StreamUP::ToolbarConfig::HotkeyButtonItem>(item);
 		
@@ -1668,6 +1778,19 @@ void StreamUPToolbar::onDockButtonClicked()
 	
 	QString actionType = button->property("dockActionType").toString();
 	
+	const auto *shortcut = StreamUP::PluginShortcuts::find(actionType);
+	if (shortcut || StreamUP::PluginShortcuts::isAction(actionType)) {
+		if (shortcut)
+			StreamUP::PluginShortcuts::run(*shortcut);
+		else
+			StreamUP::PluginShortcuts::runAction(actionType, button->property("dockActionTarget").toString());
+		// The click flipped the button by itself. Put the real state back, and
+		// look again shortly for a plugin that takes a moment.
+		updatePluginShortcuts();
+		QTimer::singleShot(100, this, [this]() { updatePluginShortcuts(); });
+		return;
+	}
+
 	// Special handling for video_capture to position popup correctly
 	if (actionType == "video_capture") {
 		executeDockActionWithButton(actionType, button);

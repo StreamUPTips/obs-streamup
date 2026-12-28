@@ -2,6 +2,7 @@
 #include "ui-helpers.hpp"
 #include "obs-hotkey-manager.hpp"
 #include "streamup-toolbar-status.hpp"
+#include "plugin-shortcuts.hpp"
 
 #include <obs-module.h>
 
@@ -402,8 +403,16 @@ QString labelForItem(const std::shared_ptr<ToolbarConfig::ToolbarItem> &item)
 		const auto info = ToolbarConfig::ButtonRegistry::getButtonInfo(button->buttonType);
 		return info.displayName.isEmpty() ? button->buttonType : info.displayName;
 	}
-	case ToolbarConfig::ItemType::DockButton:
-		return std::static_pointer_cast<ToolbarConfig::DockButtonItem>(item)->name;
+	case ToolbarConfig::ItemType::DockButton: {
+		auto dock = std::static_pointer_cast<ToolbarConfig::DockButtonItem>(item);
+		// Read fresh, so it follows OBS's language rather than the one it was
+		// added in.
+		if (const auto *shortcut = PluginShortcuts::find(dock->dockButtonType))
+			return PluginShortcuts::name(*shortcut);
+		if (PluginShortcuts::isAction(dock->dockButtonType))
+			return PluginShortcuts::action(dock->dockButtonType, dock->target, dock->name).label;
+		return dock->name;
+	}
 	case ToolbarConfig::ItemType::HotkeyButton:
 		return std::static_pointer_cast<ToolbarConfig::HotkeyButtonItem>(item)->displayName;
 	case ToolbarConfig::ItemType::WebSocketButton: {

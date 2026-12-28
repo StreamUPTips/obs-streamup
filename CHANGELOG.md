@@ -2,6 +2,49 @@
 
 ---
 
+## v3.1.0 (unreleased)
+**Patch Focus:** The Placeholder source, your StreamUP plugins on the toolbar, and a proper font picker
+
+### New Features
+- **Placeholder.** A source you can turn into any other: a picture, a video, a camera, a web page, or something already in OBS. Its name, size, position and filters stay the same.
+- **Swap Placeholders From Streamer.bot.** `SetPlaceholder` changes what one shows, and `GetPlaceholder` tells you what's in it.
+- **Sound Bands.** Pick the range each source should sit in. The StreamUP Mixer marks it on the meter and shows an arrow when a source is too loud or too quiet. Right-click a source, or use Sound Bands in Options.
+- **Your Plugins On The Toolbar.** Add buttons for Hotkey Display, Chapter Marker Manager and Source Explorer, if you have them. Each one's arrow has its quick actions.
+- **A Proper Font Picker.** Adjust now shows every font in its own face, with size, bold and italic in the same window.
+
+### Improvements
+- **Presets Keep Your Logo.** A product's own presets change the colours and leave your logo, text and font alone.
+- **Slimmer Horizontal Mixer.** Each channel is now two slim lines.
+- **Tidier Mixer Tabs.** The mixer's tabs are now rounded and line up with your channels.
+- **Clearer WebSocket Buttons.** Each StreamUP request now says what it does when you pick it for a toolbar button.
+- **Less Work In The Background.** Changing scenes and locking everything now do much less work.
+- **Adding Lots Of Scenes.** Installing something with lots of scenes no longer freezes OBS for as long.
+- **Quicker Plugin Checks.** Checking your plugins now takes about half the time.
+- **Plugins Folder Button.** When a plugin is missing or out of date, one click opens the folder it goes in.
+- **Enter In The Scene Organiser.** You can now stop Enter sending a scene live.
+- **Taking A Dock Out Of A MultiDock.** Drag it out by its title, press its pop-out button, right-click it, or use the new minus button and pick it. It floats next to the MultiDock, ready to put where you like.
+- **Dragging A Dock Into A MultiDock.** Drag a dock over a MultiDock and two boxes show up. Drop it on one to put it inside, or on the other to make it a tab next to the MultiDock.
+
+### Bug Fixes
+- **Deleting A Scene.** It could crash OBS a moment later if another plugin was still using that scene.
+- **Windows At Startup.** Welcome could open every time OBS started, until you opened Tools and tweaks.
+- **Replay Buffer Button.** In Advanced output mode, the toolbar button went missing each time OBS started (#57).
+- **Pause Button.** In Advanced output mode, the toolbar button could go missing while you recorded.
+- **Renaming In Studio Mode.** Pressing Enter to finish renaming a scene could send it live.
+- **MultiDock Sizes.** Docks inside a MultiDock come back the size you left them.
+- **Docks In A Closed MultiDock.** Opening one now opens its MultiDock too. Before, OBS said it was open and nothing showed.
+- **Media In Backups.** The Media tab in Restore now lists the files in your backup.
+- **Folders In Custom Tabs.** They keep their colour and icon.
+- **Adjustment Layer Icon.** It shows its own icon again on OBS 32.2 and newer.
+- **Toolbar Icon Picker.** Its tabs no longer overlap.
+- **Mixer Layout.** This tweak now leaves horizontal mixers alone.
+- **Narrow Mixer.** The StreamUP Mixer can now be made less than half as wide as before.
+- **Refreshing Cameras Over WebSocket.** `RefreshAllVideoCaptureDevices` turned your cameras off and never turned them back on.
+- **WebSocket Commands.** The window now lists grouping, showing and hiding the sources you have selected, and checking whether sources are locked.
+- **Help Links.** The Documentation buttons open docs.streamup.tips.
+
+---
+
 ## v3.0.0 (28 Nov '26)
 **Patch Focus:** StreamUP 3.0, a major update. The StreamUP Mixer, products you can customise right inside OBS, My Products, every part of StreamUP on one Tools and tweaks page, installs that only check the plugins a product needs, and calmer windows throughout
 

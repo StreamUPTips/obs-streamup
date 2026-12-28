@@ -116,6 +116,9 @@ public:
      */
     void RetryFailedRestorations();
 
+    // Lets the MultiDocks settle, then stops holding their layouts.
+    void EndLayoutHolds();
+
 private slots:
     void OnMultiDockDestroyed(QObject* obj);
 

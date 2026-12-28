@@ -317,6 +317,38 @@ void StreamUPDock::ButtonToggleVisibilitySelectedSources()
 	isProcessing = false;
 }
 
+// Scene item signals come one per item, on whichever thread changed it, so Lock
+// All on a big scene used to queue a full check of every scene for every source.
+// Now a burst shares one update, which sees the final state.
+void StreamUPDock::queueButtonIcons()
+{
+	if (m_iconsQueued.exchange(true))
+		return;
+	QMetaObject::invokeMethod(
+		this,
+		[this]() {
+			m_iconsQueued = false;
+			// Nobody can see the buttons; showEvent() catches up.
+			if (isVisible())
+				updateButtonIcons();
+		},
+		Qt::QueuedConnection);
+}
+
+void StreamUPDock::queueVisibilityIcon()
+{
+	if (m_visibilityQueued.exchange(true))
+		return;
+	QMetaObject::invokeMethod(
+		this,
+		[this]() {
+			m_visibilityQueued = false;
+			if (isVisible())
+				updateVisibilityButtonIcon();
+		},
+		Qt::QueuedConnection);
+}
+
 void StreamUPDock::updateButtonIcons()
 {
 	// Update lockAllSourcesButton icon based on whether all sources are locked in all scenes
@@ -457,7 +489,7 @@ void StreamUPDock::onFrontendEvent(enum obs_frontend_event event, void *private_
 		dock->m_sceneCollectionChanging = false;
 		QMetaObject::invokeMethod(dock, [dock]() {
 			dock->connectSceneSignals();
-			dock->updateButtonIcons();
+			dock->queueButtonIcons();
 		}, Qt::QueuedConnection);
 	}
 	else if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED) {
@@ -466,7 +498,7 @@ void StreamUPDock::onFrontendEvent(enum obs_frontend_event event, void *private_
 		QMetaObject::invokeMethod(dock, [dock]() {
 			dock->disconnectSceneSignals();
 			dock->connectSceneSignals();
-			dock->updateButtonIcons();
+			dock->queueButtonIcons();
 		}, Qt::QueuedConnection);
 	}
 	else if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING || event == OBS_FRONTEND_EVENT_PROFILE_CHANGED) {
@@ -474,12 +506,12 @@ void StreamUPDock::onFrontendEvent(enum obs_frontend_event event, void *private_
 		StreamUP::DebugLogger::LogDebugFormat("UI", "Event", "Dock received %s event",
 			event == OBS_FRONTEND_EVENT_FINISHED_LOADING ? "FINISHED_LOADING" : "PROFILE_CHANGED");
 		dock->m_sceneCollectionChanging = false;
-		QMetaObject::invokeMethod(dock, "updateButtonIcons", Qt::QueuedConnection);
+		dock->queueButtonIcons();
 	}
 	else if (event == OBS_FRONTEND_EVENT_THEME_CHANGED) {
 		// Theme changed, update button icons for new theme
 		StreamUP::DebugLogger::LogDebug("UI", "Theme", "Dock received OBS_FRONTEND_EVENT_THEME_CHANGED event");
-		QMetaObject::invokeMethod(dock, "updateButtonIcons", Qt::QueuedConnection);
+		dock->queueButtonIcons();
 	}
 }
 
@@ -490,7 +522,7 @@ void StreamUPDock::onSceneItemAdded(void *param, calldata_t *data)
 	StreamUPDock *self = static_cast<StreamUPDock *>(param);
 	if (self->isProcessing || self->m_sceneCollectionChanging)
 		return;
-	QMetaObject::invokeMethod(self, "updateButtonIcons", Qt::QueuedConnection);
+	self->queueButtonIcons();
 }
 
 void StreamUPDock::onSceneItemRemoved(void *param, calldata_t *data)
@@ -500,7 +532,7 @@ void StreamUPDock::onSceneItemRemoved(void *param, calldata_t *data)
 	StreamUPDock *self = static_cast<StreamUPDock *>(param);
 	if (self->isProcessing || self->m_sceneCollectionChanging)
 		return;
-	QMetaObject::invokeMethod(self, "updateButtonIcons", Qt::QueuedConnection);
+	self->queueButtonIcons();
 }
 
 void StreamUPDock::onItemLockChanged(void *param, calldata_t *data)
@@ -510,7 +542,7 @@ void StreamUPDock::onItemLockChanged(void *param, calldata_t *data)
 	StreamUPDock *self = static_cast<StreamUPDock *>(param);
 	if (self->isProcessing || self->m_sceneCollectionChanging)
 		return;
-	QMetaObject::invokeMethod(self, "updateButtonIcons", Qt::QueuedConnection);
+	self->queueButtonIcons();
 }
 
 void StreamUPDock::onItemSelectionChanged(void *param, calldata_t *data)
@@ -522,7 +554,7 @@ void StreamUPDock::onItemSelectionChanged(void *param, calldata_t *data)
 		return;
 	// Selection changes only affect the visibility button, no need to refresh
 	// every other icon — go straight to the targeted update.
-	QMetaObject::invokeMethod(self, "updateVisibilityButtonIcon", Qt::QueuedConnection);
+	self->queueVisibilityIcon();
 }
 
 void StreamUPDock::onItemVisibilityChanged(void *param, calldata_t *data)
@@ -532,7 +564,7 @@ void StreamUPDock::onItemVisibilityChanged(void *param, calldata_t *data)
 	StreamUPDock *self = static_cast<StreamUPDock *>(param);
 	if (self->isProcessing || self->m_sceneCollectionChanging)
 		return;
-	QMetaObject::invokeMethod(self, "updateVisibilityButtonIcon", Qt::QueuedConnection);
+	self->queueVisibilityIcon();
 }
 
 void StreamUPDock::updateToolVisibility()
@@ -615,6 +647,7 @@ void StreamUPDock::showEvent(QShowEvent* event)
 	}
 	updateGeometry();
 	update();
+	queueButtonIcons(); // skipped while hidden
 }
 
 void StreamUPDock::resizeEvent(QResizeEvent* event)

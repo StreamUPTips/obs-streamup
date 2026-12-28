@@ -203,6 +203,7 @@ obs_data_t *LoadSettings()
 		obs_data_set_bool(data, "debug_logging_enabled", false);
 		obs_data_set_bool(data, "scene_organiser_show_icons", true);
 		obs_data_set_bool(data, "scene_organiser_group_folders", true);
+		obs_data_set_bool(data, "scene_organiser_enter_goes_live", true);
 		obs_data_set_bool(data, "scene_organiser_remember_folder_state", true);
 		obs_data_set_bool(data, "scene_organiser_disable_preview_switching_in_studio_mode", false);
 		obs_data_set_bool(data, "scene_organiser_disable_transition_in_studio_mode", false);
@@ -294,6 +295,7 @@ PluginSettings GetCurrentSettings()
 		settings.sceneOrganiserShowFavouritesTab = StreamUP::OBSDataHelpers::GetBoolWithDefault(data, "scene_organiser_show_favourites_tab", legacyShowTabs);
 		settings.sceneOrganiserShowRecentTab = StreamUP::OBSDataHelpers::GetBoolWithDefault(data, "scene_organiser_show_recent_tab", legacyShowTabs);
 	settings.sceneOrganiserGroupFolders = StreamUP::OBSDataHelpers::GetBoolWithDefault(data, "scene_organiser_group_folders", true);
+	settings.sceneOrganiserEnterGoesLive = StreamUP::OBSDataHelpers::GetBoolWithDefault(data, "scene_organiser_enter_goes_live", true);
 	settings.sceneOrganiserRememberFolderState = StreamUP::OBSDataHelpers::GetBoolWithDefault(data, "scene_organiser_remember_folder_state", true);
 	// Load new split studio mode settings, with migration from old combined setting
 	bool hasOldSetting = obs_data_has_user_value(data, "scene_organiser_disable_switching_in_studio_mode");
@@ -475,6 +477,7 @@ void UpdateSettings(const PluginSettings &settings)
 	obs_data_set_bool(data, "scene_organiser_show_favourites_tab", settings.sceneOrganiserShowFavouritesTab);
 	obs_data_set_bool(data, "scene_organiser_show_recent_tab", settings.sceneOrganiserShowRecentTab);
 	obs_data_set_bool(data, "scene_organiser_group_folders", settings.sceneOrganiserGroupFolders);
+	obs_data_set_bool(data, "scene_organiser_enter_goes_live", settings.sceneOrganiserEnterGoesLive);
 	obs_data_set_bool(data, "scene_organiser_remember_folder_state", settings.sceneOrganiserRememberFolderState);
 	obs_data_set_bool(data, "scene_organiser_disable_preview_switching_in_studio_mode", settings.sceneOrganiserDisablePreviewSwitchingInStudioMode);
 	obs_data_set_bool(data, "scene_organiser_disable_transition_in_studio_mode", settings.sceneOrganiserDisableTransitionInStudioMode);
@@ -1262,6 +1265,14 @@ void ShowSettingsDialog(int tabIndex)
 		switchToNewSceneLayout->addStretch();
 		switchToNewSceneLayout->addWidget(switchToNewSceneSwitch);
 		soSwitch->addLayout(switchToNewSceneLayout);
+
+		tabTarget = soSwitch;
+		addTabSwitch("SceneOrganiser.Settings.EnterGoesLive", "SceneOrganiser.Settings.EnterGoesLiveDesc",
+			     currentSettings.sceneOrganiserEnterGoesLive, [](bool checked) {
+				PluginSettings settings = GetCurrentSettings();
+				settings.sceneOrganiserEnterGoesLive = checked;
+				UpdateSettings(settings);
+			     });
 
 		// Item Height setting
 		QHBoxLayout *itemHeightLayout = new QHBoxLayout();

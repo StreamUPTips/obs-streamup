@@ -256,6 +256,16 @@ void VolumeMeter::setLevels(const float magnitude[MAX_AUDIO_CHANNELS], const flo
 
 	locker.unlock();
 	calculateBallistics(ts);
+	m_recent.add(*std::max_element(peak, peak + MAX_AUDIO_CHANNELS), ts);
+}
+
+void VolumeMeter::setSoundBand(const StreamUP::Mixer::SoundBand &band)
+{
+	if (m_band == band)
+		return;
+	m_band = band;
+	updateBackgroundCache(true);
+	update();
 }
 
 void VolumeMeter::resetLevels()
@@ -535,6 +545,22 @@ void VolumeMeter::updateBackgroundCache(bool force)
 			bg.fillRect(meterStart, channelOffset, nominalLength, meterThickness, nominal);
 		}
 	}
+
+	// With a sound band, the empty bar outside it steps back.
+	if (m_band.on) {
+		QColor veil = backgroundColor;
+		veil.setAlpha(150);
+		const int low = meterLength - convertToInt(float(m_band.low * scale));
+		const int high = meterLength - convertToInt(float(m_band.high * scale));
+		const int thick = displayNrAudioChannels * (meterThickness + 1) - 1;
+		if (vertical) {
+			bg.fillRect(0, meterLength - low, thick, low, veil);
+			bg.fillRect(0, 0, thick, meterLength - high, veil);
+		} else {
+			bg.fillRect(meterStart, 0, low, thick, veil);
+			bg.fillRect(meterStart + high, 0, meterLength - high, thick, veil);
+		}
+	}
 }
 
 void VolumeMeter::paintEvent(QPaintEvent *)
@@ -641,6 +667,23 @@ void VolumeMeter::paintEvent(QPaintEvent *)
 					 getPeakColor(displayInputPeakHold[channelNrFixed]));
 	}
 
+	// The two ends of the sound band, over the moving bar: a light line with a
+	// dark edge, so it shows on every bar colour and on light themes.
+	if (m_band.on) {
+		const int thick = displayNrAudioChannels * (meterThickness + 1) - 1;
+		for (int db : {m_band.low, m_band.high}) {
+			const int at = std::clamp(meterLength - convertToInt(float(db * scale)) - 2, 0, meterLength - 4);
+			auto line = [&](int from, int width, const QColor &colour) {
+				if (vertical)
+					painter.fillRect(0, meterLength - from - width, thick, width, colour);
+				else
+					painter.fillRect(meterStart + from, 0, width, thick, colour);
+			};
+			line(at, 4, Qt::black);
+			line(at + 1, 2, Qt::white);
+		}
+	}
+
 	lastRedrawTime = ts;
 }
 
@@ -717,7 +760,8 @@ QSize VolumeName::minimumSizeHint() const
 QSize VolumeName::sizeHint() const
 {
 	QFontMetrics metrics(label->font());
-	int width = metrics.horizontalAdvance(plainText(fullText)) + indicatorWidth;
+	// One spare pixel: the text's real width is a fraction, rounded here
+	int width = metrics.horizontalAdvance(plainText(fullText)) + 1 + indicatorWidth;
 	QMargins margins = label->contentsMargins();
 	width += margins.left() + margins.right();
 	int height = metrics.height() + margins.top() + margins.bottom();
@@ -760,7 +804,7 @@ void VolumeName::updateLabelText()
 		label->clear();
 		return;
 	}
-	if (availableWidth > metrics.horizontalAdvance(plain)) {
+	if (availableWidth >= metrics.horizontalAdvance(plain)) {
 		label->setText(fullText);
 		return;
 	}

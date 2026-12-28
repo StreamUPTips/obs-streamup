@@ -176,6 +176,8 @@ Combine multiple OBS docks into one container so your layout doesn't look like c
 
 - **New Multi-Dock.** Create a new container and give it a name.
 - **Manage Multi-Docks.** Edit, rename, delete, or add docks to any of your Multi-Docks from one dialog.
+- **Take a dock out.** Drag it out by its title, press its pop-out button, right-click it, or press the minus button and pick it. It's a normal dock again.
+- **Drag a dock in.** Drag it over the MultiDock and drop it on **Put inside**. Drop it on **Tab next to** to make it a tab beside the MultiDock instead. Hold Ctrl while you drag to hide the boxes.
 - **Lock.** Lock a Multi-Dock's layout when you're happy so you don't nudge things by accident. The lock state persists across OBS restarts.
 - **Visibility toggle.** Each Multi-Dock gets a menu item you can tick on or off.
 - **Persistence.** Layout and contents save across sessions.
@@ -265,6 +267,7 @@ A new source type that applies filters to everything beneath it in your scene. N
 A source you can turn into any other. Its name, size, position, filters and animations stay the same when you swap what's inside.
 
 - **Show.** Choose any kind of source and its normal settings appear underneath, or choose something already in OBS, scenes included.
+- **Search Scenes and Sources.** Find something already in OBS by name or type. A scene that has this Placeholder inside it can't be picked, because it would show itself forever.
 - **Width, Height and Fit.** The size never changes when you swap. Fill the space, show all of it, or stretch.
 - **Play its sound here.** The sound comes through this source, with its own slider in the mixer.
 - **Text when empty.** Says what goes there. It never shows while you are live or recording.
@@ -426,8 +429,7 @@ cmake --build build
 
 Built and maintained by Andi. It's free and always will be. If it saves you time, consider chucking some support his way. Cheers.
 
-- [**Memberships**](https://andilippi.co.uk/pages/memberships). Access all products and exclusive perks.
-- [**PayPal**](https://www.paypal.me/andilippi). Buy me a beer.
+- [**StreamUP Premium**](https://streamup.tips/premium). The monthly membership, with every StreamUP plugin and product.
 - [**Twitch**](https://www.twitch.tv/andilippi). Come hang out and ask questions.
 - [**YouTube**](https://www.youtube.com/andilippi). Tutorials on OBS and streaming.
 - [**Discord**](https://discord.com/invite/RnDKRaVCEu). Community support and chat.

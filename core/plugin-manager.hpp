@@ -88,12 +88,20 @@ bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile = false);
 
 //-------------------UTILITY FUNCTIONS-------------------
 /**
- * Search for a version string in a log file (plugin-specific version extraction)
- * @param path Path to the log file directory  
- * @param search The search string to look for in the log
+ * Read the current OBS log. Read it once per check and pass the text to the
+ * functions below, so a check never opens the log more than once.
+ * @param log Receives the log text
+ * @return bool False if there is no log to read
+ */
+bool ReadCurrentOBSLog(std::string &log);
+
+/**
+ * Find a plugin's version in the log text
+ * @param log Text from ReadCurrentOBSLog
+ * @param search The plugin's search string
  * @return std::string The version number found, or empty string if not found
  */
-std::string SearchStringInFileForVersion(const char *path, const char *search);
+std::string FindVersionInLog(const std::string &log, const std::string &search);
 
 /**
  * Search for StreamUP theme version in theme files
@@ -101,12 +109,6 @@ std::string SearchStringInFileForVersion(const char *path, const char *search);
  * @return std::string The version number found, or empty string if not found
  */
 std::string SearchThemeFileForVersion(const char *search);
-
-/**
- * Get installed plugins list with versions
- * @return std::vector containing pairs of plugin names and versions
- */
-std::vector<std::pair<std::string, std::string>> GetInstalledPlugins();
 
 //-------------------UPDATE-CHECK ELIGIBILITY-------------------
 /**
@@ -148,11 +150,11 @@ void ShowCachedPluginUpdatesDialog();
 void ShowCachedPluginUpdatesDialogSilent();
 
 /**
- * Search for modules that failed to load in OBS log files
- * @param logPath Path to the OBS log directory
+ * Find modules that failed to load
+ * @param log Text from ReadCurrentOBSLog
  * @return std::vector List of module names (DLL/SO names) that failed to load
  */
-std::vector<std::string> SearchFailedToLoadModulesInLogFile(const char *logPath);
+std::vector<std::string> FindFailedModules(const std::string &log);
 
 /**
  * Details about why a module failed to load, harvested from the OBS log.
@@ -168,23 +170,23 @@ struct ModuleLoadFailure {
 };
 
 /**
- * Parse the most recent OBS log for modules that failed to load, capturing the
+ * Search the OBS log text for modules that failed to load, capturing the
  * module's folder path and the failure reason for each. Keyed by the module's
- * base name (no extension) so it lines up with SearchFailedToLoadModulesInLogFile.
- * @param logPath Path to the OBS log directory
+ * base name (no extension) so it lines up with FindFailedModules.
+ * @param log Text from ReadCurrentOBSLog
  * @return std::map moduleName -> ModuleLoadFailure
  */
-std::map<std::string, ModuleLoadFailure> GetModuleLoadFailures(const char *logPath);
+std::map<std::string, ModuleLoadFailure> GetModuleLoadFailures(const std::string &log);
 
 /**
- * Search the most recent OBS log for modules OBS refused to load because they
+ * Search the OBS log text for modules OBS refused to load because they
  * are switched off - either toggled off by the user in OBS's own plugin manager
  * or held back by safe mode. Such a module never logs its version line, so
  * without this it would be misreported as "missing".
- * @param logPath Path to the OBS log directory
+ * @param log Text from ReadCurrentOBSLog
  * @return std::map moduleName (base name, no extension) -> true if blocked by safe mode
  */
-std::map<std::string, bool> SearchDisabledModulesInLogFile(const char *logPath);
+std::map<std::string, bool> FindDisabledModules(const std::string &log);
 
 } // namespace PluginManager
 } // namespace StreamUP

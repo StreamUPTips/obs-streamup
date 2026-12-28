@@ -1,6 +1,7 @@
 #include "multidock_manager.hpp"
 #include <streamup/debug-logger.hpp>
 #include "multidock_dock.hpp"
+#include "dock_drop_in.hpp"
 #include "inner_dock_host.hpp"
 #include "multidock_utils.hpp"
 #include "persistence.hpp"
@@ -47,6 +48,7 @@ void MultiDockManager::Initialize()
     
     s_instance = new MultiDockManager();
     s_instance->LoadAllMultiDocks();
+    new DockDropIn(GetObsMainWindow(), s_instance);
     
 }
 
@@ -77,6 +79,7 @@ void MultiDockManager::OnFrontendEvent(enum obs_frontend_event event, void *priv
         manager->SaveAllMultiDocks();
         break;
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+        manager->EndLayoutHolds();
         // Retry failed restorations after all plugins have loaded. Docks that
         // spin up late (e.g. the OBS Twitch/browser CEF docks) may not exist
         // at the first pass, so RetryFailedRestorations reschedules itself
@@ -88,6 +91,17 @@ void MultiDockManager::OnFrontendEvent(enum obs_frontend_event event, void *priv
     default:
         // Ignore other events
         break;
+    }
+}
+
+void MultiDockManager::EndLayoutHolds()
+{
+    // Long enough for the last retry pass and for OBS to reach its real size.
+    static const int kHoldMs = 20000;
+    for (MultiDockDock* multiDock : GetAllMultiDocks()) {
+        if (multiDock && multiDock->GetInnerHost()) {
+            multiDock->GetInnerHost()->EndHoldAfter(kHoldMs);
+        }
     }
 }
 
@@ -397,8 +411,7 @@ bool MultiDockManager::SetMultiDockVisible(const QString& id, bool visible)
     }
     
     if (visible) {
-        dockWidget->show();
-        dockWidget->raise();
+        RevealDock(dockWidget);
     } else {
         dockWidget->hide();
     }
@@ -451,6 +464,12 @@ void MultiDockManager::LoadAllMultiDocks()
         }
     }
     
+    // Switched on while OBS is running: there is no loading to wait for.
+    QMainWindow* window = GetObsMainWindow();
+    if (window && window->isVisible()) {
+        EndLayoutHolds();
+    }
+
     StreamUP::DebugLogger::LogDebugFormat("MultiDock", "Loading", "Loaded %d MultiDocks from persistent storage",
          multiDockList.size());
 }

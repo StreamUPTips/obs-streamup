@@ -7,6 +7,7 @@
 #include <QPainterPath>
 #include <streamup/debug-logger.hpp>
 #include "multidock_dock.hpp"
+#include "multidock_utils.hpp"
 #include "add_dock_dialog.hpp"
 #include "persistence.hpp"
 #include <streamup/ui/gallery-style.hpp>
@@ -19,10 +20,18 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QHBoxLayout>
+#include <QTabBar>
 #include <QToolBar>
+#include <QGuiApplication>
+#include <QPointer>
+#include <QScreen>
 
 namespace StreamUP {
 namespace MultiDock {
+
+// Floatable, so dragging a dock out by its title takes it out of the MultiDock.
+static constexpr QDockWidget::DockWidgetFeatures kUnlockedFeatures =
+    QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetFloatable;
 
 InnerDockHost::InnerDockHost(const QString& multiDockId, QWidget* parent)
     : QMainWindow(parent)
@@ -30,6 +39,21 @@ InnerDockHost::InnerDockHost(const QString& multiDockId, QWidget* parent)
     , m_docksLocked(false)
 {
     SetupDockOptions();
+
+    m_holdTimer.setSingleShot(true);
+    connect(&m_holdTimer, &QTimer::timeout, this, [this]() {
+        // Hidden behind another tab, or OBS is in the tray: it has not had its
+        // real size yet.
+        if (isVisible()) {
+            EndHold();
+        } else {
+            m_endHoldOnceSeen = true;
+        }
+    });
+    m_restoreTimer.setSingleShot(true);
+    m_restoreTimer.setInterval(60);
+    connect(&m_restoreTimer, &QTimer::timeout, this, &InnerDockHost::RestoreHeldLayout);
+
     // Toolbar is now created by MultiDockDock instead
     
     // No timers - we save on OBS shutdown and update UI immediately when needed
@@ -52,6 +76,8 @@ InnerDockHost::~InnerDockHost()
 
 void InnerDockHost::ReleaseAllDocks()
 {
+    EndHold();
+
     // GetAllDocks hands back a copy, so removing as we go is safe.
     const QList<QDockWidget*> docks = GetAllDocks();
     if (docks.isEmpty()) {
@@ -143,9 +169,6 @@ void InnerDockHost::SetupDockOptions()
     // Set content margins to create gap between docks and edges
     setContentsMargins(0, 0, 0, 0);
 
-    // Functional rule only: hide the per-dock float button (multi-dock owns
-    // float state itself). All visual styling is left to the OBS theme.
-    setStyleSheet(StreamUP::UIStyles::scale_qss("QDockWidget::float-button { width: 0px; height: 0px; }"));
 }
 
 
@@ -198,6 +221,10 @@ void InnerDockHost::AddDock(QDockWidget* dock, Qt::DockWidgetArea area)
     // Set object name for theme styling
     dock->setProperty("class", "MultiDockContainedDock");
 
+    // The held layout has no place for this dock. Whoever is restoring a
+    // layout gives the one that has next.
+    m_heldLayout.clear();
+
     // Keep dock completely original - no custom modifications
     
     // Don't hide toolbars - users expect to see them
@@ -210,7 +237,7 @@ void InnerDockHost::AddDock(QDockWidget* dock, Qt::DockWidgetArea area)
     if (m_docksLocked) {
         dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
     } else {
-        dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+        dock->setFeatures(kUnlockedFeatures);
     }
     
     // Relax the captured dock's own minimum while it lives in the MultiDock.
@@ -233,6 +260,7 @@ void InnerDockHost::AddDock(QDockWidget* dock, Qt::DockWidgetArea area)
     
     // Update toolbar state
     UpdateToolBarState();
+    QTimer::singleShot(0, this, &InnerDockHost::SyncDockTicks);
     
     StreamUP::DebugLogger::LogDebugFormat("MultiDock", "Dock Management", "Added dock '%s' to MultiDock '%s'", 
          dock->windowTitle().toUtf8().constData(), m_multiDockId.toUtf8().constData());
@@ -262,7 +290,13 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
     // No custom modifications were made, so nothing to remove
     
     // Remove from this host
+    const bool draggedOut = dock->isFloating();
     removeDockWidget(dock);
+    if (draggedOut) {
+        // Qt keeps the layout from before a drag that ends outside, and places
+        // nothing new while it has one. Restoring a layout clears it.
+        restoreState(saveState());
+    }
 
     // Restore original settings
     dock->setContextMenuPolicy(captured.original.contextMenuPolicy);
@@ -278,11 +312,15 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
     // Return to original parent if possible
     if (captured.original.main) {
         captured.original.main->addDockWidget(captured.original.area, dock);
+        // Docked first, even when it is about to float: a dock that arrives
+        // floating leaves Qt's layout stuck, and later docks are never placed.
+        dock->setFloating(false);
         dock->setFloating(captured.original.wasFloating);
     }
     
     // Remove from captured list
     m_capturedDocks.remove(dockId);
+    m_heldLayout.clear(); // it would leave a gap where this dock was
     
     // Update toolbar state
     UpdateToolBarState();
@@ -291,6 +329,93 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
          dock->windowTitle().toUtf8().constData(), m_multiDockId.toUtf8().constData());
 }
 
+
+void InnerDockHost::TakeOutDock(QDockWidget* dock, QRect place)
+{
+    if (!dock || !m_capturedDocks.contains(GenerateDockId(dock))) {
+        return;
+    }
+
+    // Left floating just off where it was. Its old place in the main window may
+    // be long gone, or behind a tab, and then it looks as if it vanished.
+    if (place.isEmpty()) {
+        const int step = StreamUP::UIStyles::S(40);
+        const QSize size = dock->size().expandedTo(QSize(StreamUP::UIStyles::S(240), StreamUP::UIStyles::S(180)));
+        place = QRect(mapToGlobal(QPoint(step, step)), size);
+    }
+    if (const QScreen* screen = QGuiApplication::screenAt(place.center())) {
+        const QRect room = screen->availableGeometry();
+        place.setSize(place.size().boundedTo(room.size()));
+        place.moveLeft(qBound(room.left(), place.left(), room.right() - place.width() + 1));
+        place.moveTop(qBound(room.top(), place.top(), room.bottom() - place.height() + 1));
+    }
+
+    EndHold();
+    RemoveDock(dock);
+
+    // An ordinary OBS dock again, so it follows OBS's own Lock Docks.
+    const QMainWindow* mainWindow = GetObsMainWindow();
+    const QAction* lock = mainWindow ? mainWindow->findChild<QAction*>("lockDocks") : nullptr;
+    dock->setFeatures(lock && lock->isChecked() ? QDockWidget::NoDockWidgetFeatures : kUnlockedFeatures);
+
+    dock->setFloating(true);
+    dock->resize(place.size());
+    dock->move(place.topLeft());
+    dock->show();
+    dock->raise();
+    dock->activateWindow();
+}
+
+void InnerDockHost::TakeInDock(QDockWidget* dock)
+{
+    if (!dock || m_capturedDocks.contains(GenerateDockId(dock))) {
+        return;
+    }
+    EndHold();
+
+    // Below the lowest dock when there is more height than width, beside the
+    // furthest one otherwise.
+    const bool tall = height() > width();
+    QDockWidget* last = nullptr;
+    for (QDockWidget* inside : GetAllDocks()) {
+        if (inside->isHidden() || inside->isFloating() || dockWidgetArea(inside) == Qt::NoDockWidgetArea) {
+            continue;
+        }
+        const auto end = [tall](const QDockWidget* d) { return tall ? d->geometry().bottom() : d->geometry().right(); };
+        if (!last || end(inside) > end(last)) {
+            last = inside;
+        }
+    }
+    const Qt::DockWidgetArea area = last ? dockWidgetArea(last) : Qt::RightDockWidgetArea;
+    const Qt::Orientation way = tall ? Qt::Vertical : Qt::Horizontal;
+    AddDock(dock, area);
+    addDockWidget(area, dock, way);
+
+    // A fair share of the room. Qt gives the newcomer most of it.
+    QPointer<QDockWidget> added(dock);
+    QTimer::singleShot(0, this, [this, added, way]() {
+        if (added && added->parent() == this) {
+            const int room = way == Qt::Vertical ? height() : width();
+            resizeDocks({added}, {room / qMax(1, int(m_capturedDocks.size()))}, way);
+        }
+    });
+}
+
+void InnerDockHost::TakeOutWhenDropped(QDockWidget* dock)
+{
+    // It floats as soon as the drag starts, and may still be dropped back in.
+    QPointer<QDockWidget> dragged(dock);
+    QTimer::singleShot(50, this, [this, dragged]() {
+        if (!dragged || !dragged->isFloating()) {
+            return;
+        }
+        if (QGuiApplication::mouseButtons() & Qt::LeftButton) {
+            TakeOutWhenDropped(dragged);
+            return;
+        }
+        TakeOutDock(dragged, QRect(dragged->pos(), dragged->size()));
+    });
+}
 
 QList<QDockWidget*> InnerDockHost::GetAllDocks() const
 {
@@ -306,6 +431,11 @@ QList<QDockWidget*> InnerDockHost::GetAllDocks() const
 void InnerDockHost::RestoreLayout(const QByteArray& layout)
 {
     if (!layout.isEmpty()) {
+        if (m_holding) {
+            m_heldLayout = layout;
+            m_heldSize = size();
+        }
+
         // Skip toolbar-related restoration to avoid crashes
         // Only restore dock positions and geometry
         restoreState(layout);
@@ -338,7 +468,7 @@ void InnerDockHost::RestoreLayout(const QByteArray& layout)
                 if (m_docksLocked) {
                     dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
                 } else {
-                    dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+                    dock->setFeatures(kUnlockedFeatures);
                 }
                 dock->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
                 if (dock->widget()) {
@@ -347,6 +477,15 @@ void InnerDockHost::RestoreLayout(const QByteArray& layout)
             }
         }
         
+        if (m_holding) {
+            // Picking a tab is arranging the docks too. Qt makes the tab bars
+            // itself, so they are only here to watch now.
+            for (QTabBar* tabs : findChildren<QTabBar*>(Qt::FindDirectChildrenOnly)) {
+                tabs->removeEventFilter(this);
+                tabs->installEventFilter(this);
+            }
+        }
+
         // Update toolbar state after restoration
         UpdateToolBarState();
         
@@ -356,6 +495,61 @@ void InnerDockHost::RestoreLayout(const QByteArray& layout)
         StreamUP::DebugLogger::LogDebugFormat("MultiDock", "Layout Restore", "Restored layout for MultiDock '%s'", 
              m_multiDockId.toUtf8().constData());
     }
+}
+
+void InnerDockHost::HoldLayout()
+{
+    m_holding = true;
+    m_endHoldOnceSeen = false;
+}
+
+void InnerDockHost::EndHoldAfter(int ms)
+{
+    if (m_holding) {
+        m_holdTimer.start(ms);
+    }
+}
+
+void InnerDockHost::EndHold()
+{
+    m_holding = false;
+    m_endHoldOnceSeen = false;
+    m_heldLayout.clear();
+    m_holdTimer.stop();
+    m_restoreTimer.stop();
+}
+
+void InnerDockHost::RestoreHeldLayout()
+{
+    if (!m_holding || m_heldLayout.isEmpty() || size() == m_heldSize) {
+        return;
+    }
+
+    const QByteArray layout = m_heldLayout; // RestoreLayout sets it again
+    RestoreLayout(layout);
+}
+
+bool InnerDockHost::event(QEvent* event)
+{
+    if (m_holding) {
+        switch (event->type()) {
+        case QEvent::Resize:
+            m_restoreTimer.start();
+            break;
+        case QEvent::Show:
+            m_restoreTimer.start();
+            if (m_endHoldOnceSeen) {
+                m_holdTimer.start(2000);
+            }
+            break;
+        case QEvent::MouseButtonPress: // the line between two docks
+            EndHold();
+            break;
+        default:
+            break;
+        }
+    }
+    return QMainWindow::event(event);
 }
 
 QByteArray InnerDockHost::SaveLayout() const
@@ -375,6 +569,7 @@ void InnerDockHost::ShowAddDockDialog()
     AddDockDialog dialog(m_multiDockId, this);
     if (dialog.exec() == QDialog::Accepted) {
         if (QDockWidget* selectedDock = dialog.GetSelectedDock()) {
+            EndHold();
             AddDock(selectedDock);
         }
     }
@@ -440,11 +635,23 @@ void InnerDockHost::RestoreContentConstraints(const CapturedDock& captured)
 
 bool InnerDockHost::eventFilter(QObject* obj, QEvent* event)
 {
+    // A press on a dock's title or a tab: the arrangement is theirs from here.
+    // One that the dock's content had no use for ends up here as well.
+    if (m_holding && event->type() == QEvent::MouseButtonPress) {
+        const QDockWidget* dock = qobject_cast<QDockWidget*>(obj);
+        const QPoint at = static_cast<QMouseEvent*>(event)->position().toPoint();
+        if (dock ? !dock->widget() || !dock->widget()->geometry().contains(at)
+                 : qobject_cast<QTabBar*>(obj) != nullptr) {
+            EndHold();
+        }
+    }
+
     // Handle close events for dock widgets to return them instead of just hiding
     if (event->type() == QEvent::Close) {
         QDockWidget* dock = qobject_cast<QDockWidget*>(obj);
         if (dock && m_capturedDocks.contains(GenerateDockId(dock))) {
             // Remove the dock from this MultiDock and return it to main window
+            EndHold();
             RemoveDock(dock);
             return true; // Event handled, don't let the dock close normally
         }
@@ -494,7 +701,22 @@ void InnerDockHost::ConnectDockSignals(QDockWidget* dock)
         (void)visible;
         UpdateToolBarState(); // Update toolbar when visibility changes
     });
+
+    // Ticking a dock in OBS's Docks menu shows the dock, which does nothing
+    // while the MultiDock around it is closed. Open that as well.
+    m_toggleConnections[dock] = connect(dock->toggleViewAction(), &QAction::triggered, this, [dock](bool checked) {
+        if (checked) {
+            RevealDock(dock);
+        }
+    });
     
+    // Dragged or double-clicked out by its title: it becomes a normal dock.
+    m_floatConnections[dock] = connect(dock, &QDockWidget::topLevelChanged, this, [this, dock](bool floating) {
+        if (floating) {
+            TakeOutWhenDropped(dock);
+        }
+    });
+
     // Override dock's close behavior to return dock to main window instead of just hiding
     // We need to install an event filter to catch close events
     dock->removeEventFilter(this); // Guard against duplicate installation
@@ -502,6 +724,18 @@ void InnerDockHost::ConnectDockSignals(QDockWidget* dock)
     
     // Disable context menu to prevent show/hide options
     dock->setContextMenuPolicy(Qt::NoContextMenu);
+}
+
+void InnerDockHost::SyncDockTicks()
+{
+    const QDockWidget* outer = nullptr;
+    for (QDockWidget* dock : GetAllDocks()) {
+        if (!outer) {
+            outer = OuterDockOf(dock);
+        }
+        // setChecked does not emit triggered, so nothing opens or closes.
+        dock->toggleViewAction()->setChecked(outer && !outer->isHidden() && !dock->isHidden());
+    }
 }
 
 void InnerDockHost::DisconnectDockSignals(QDockWidget* dock)
@@ -516,6 +750,8 @@ void InnerDockHost::DisconnectDockSignals(QDockWidget* dock)
         disconnect(it.value());
         m_visibilityConnections.erase(it);
     }
+    disconnect(m_toggleConnections.take(dock));
+    disconnect(m_floatConnections.take(dock));
 
     // Remove event filter
     dock->removeEventFilter(this);
@@ -541,14 +777,10 @@ void InnerDockHost::UpdateToolBarState()
 
 void InnerDockHost::applyDockFeatures(bool locked)
 {
-    // Functional only: hide float button always, hide close button when locked.
-    // Visual styling (background, border, radius) is owned by the OBS theme.
-    QString closeButtonStyle = locked ? "width: 0px; height: 0px;" : "";
-
-    setStyleSheet(StreamUP::UIStyles::scale_qss(
-        "QDockWidget::close-button { " + closeButtonStyle + " }"
-        "QDockWidget::float-button { width: 0px; height: 0px; }"
-    ));
+    // Functional only: hide both title buttons when locked. Unlocked, the float
+    // button takes the dock out. Visual styling is owned by the OBS theme.
+    setStyleSheet(locked ? QStringLiteral("QDockWidget::close-button, QDockWidget::float-button { width: 0px; height: 0px; }")
+                         : QString());
 
     // Set dock options based on lock state
     if (locked) {
@@ -568,7 +800,7 @@ void InnerDockHost::applyDockFeatures(bool locked)
             if (locked) {
                 dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
             } else {
-                dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+                dock->setFeatures(kUnlockedFeatures);
             }
             dock->setFloating(false);
             dock->setAllowedAreas(Qt::AllDockWidgetAreas);

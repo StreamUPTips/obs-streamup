@@ -38,9 +38,11 @@ struct VersionBlock {
 	QString bodyHtml;     // rendered body (excludes the h1)
 };
 
-// Apply **bold** / *italic* inline formatting.
+// Apply **bold** inline formatting. `Code` marks are for GitHub: here the name
+// is shown plain.
 static QString ApplyInlineFormatting(QString line)
 {
+	line.remove('`');
 	// **bold**
 	while (true) {
 		int open = line.indexOf("**");
@@ -254,14 +256,15 @@ struct Headline {
 };
 
 static const Headline kPictures[] = {
-	{"mixer", "mixer-dock", "WhatsNew.Mixer.Name", "WhatsNew.Mixer.Line", nullptr},
-	{"adjust", "adjust", "WhatsNew.Adjust.Name", "WhatsNew.Adjust.Line", nullptr},
-	{"my-products", "my-products", "WhatsNew.MyProducts.Name", "WhatsNew.MyProducts.Line", nullptr},
-	{"tools", "tools", "WhatsNew.Tools.Name", "WhatsNew.Tools.Line", nullptr},
+	{"placeholder", "placeholder", "WhatsNew.Placeholder.Name", "WhatsNew.Placeholder.Line", nullptr},
+	{"plugin-buttons", "toolbar", "WhatsNew.PluginButtons.Name", "WhatsNew.PluginButtons.Line", nullptr},
+	{"font-picker", "adjust", "WhatsNew.FontPicker.Name", "WhatsNew.FontPicker.Line", nullptr},
+	{"sound-bands", "mixer-dock", "WhatsNew.SoundBands.Name", "WhatsNew.SoundBands.Line", nullptr},
 };
 static const Headline kRows[] = {
-	{"product-check", "install-product", "WhatsNew.ProductCheck.Name", "WhatsNew.ProductCheck.Line", "package"},
-	{"cleaner", nullptr, "WhatsNew.Cleaner.Name", "WhatsNew.Cleaner.Line", "sparkles"},
+	{"slim-mixer", nullptr, "WhatsNew.SlimMixer.Name", "WhatsNew.SlimMixer.Line", "settings"},
+	{"presets", nullptr, "WhatsNew.Presets.Name", "WhatsNew.Presets.Line", "sparkles"},
+	{"safe-delete", nullptr, "WhatsNew.SafeDelete.Name", "WhatsNew.SafeDelete.Line", "package"},
 };
 
 static QString Tx(const char *key)
@@ -282,7 +285,7 @@ QWidget *BuildWhatsNewContent()
 	contentLayout->setContentsMargins(su::S(24), su::S(20), su::S(24), su::S(20));
 	contentLayout->setSpacing(su::S(14));
 
-	QLabel *heading = su::makeLabel(QString(Tx("WhatsNew.Heading")).arg(PROJECT_VERSION_MAJOR), su::Type::Title,
+	QLabel *heading = su::makeLabel(QString(Tx("WhatsNew.Heading")).arg(QStringLiteral("%1.%2").arg(PROJECT_VERSION_MAJOR).arg(PROJECT_VERSION_MINOR)), su::Type::Title,
 					su::Type::Semibold, su::Colors::TEXT_PRIMARY);
 	contentLayout->addWidget(heading);
 

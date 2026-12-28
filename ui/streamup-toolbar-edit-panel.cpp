@@ -3,6 +3,7 @@
 #include "hotkey-button-config-dialog.hpp"
 #include "websocket-button-config-dialog.hpp"
 #include "streamup-toolbar-builder.hpp"
+#include "plugin-shortcuts.hpp"
 #include "streamup-toolbar-editor.hpp"
 #include "streamup-toolbar-status.hpp"
 
@@ -66,32 +67,57 @@ public:
 			p->restore();
 			return;
 		}
+		// From the text colour, so it shows on a light theme as well.
+		const auto ink = [](int alpha) {
+			QColor c(UIStyles::Colors::TEXT_PRIMARY);
+			c.setAlpha(alpha);
+			return c;
+		};
 		const bool hover = option.state & QStyle::State_MouseOver;
 		const bool selected = option.state & QStyle::State_Selected;
 		const QRectF pill = QRectF(r).adjusted(S(2), S(1), -S(2), -S(1));
 		if (hover || selected) {
 			p->setPen(Qt::NoPen);
-			p->setBrush(QColor(255, 255, 255, selected ? 26 : 16));
+			p->setBrush(ink(selected ? 26 : 16));
 			p->drawRoundedRect(pill, S(8), S(8));
+		}
+		// What a plugin can do sits in from the plugin itself, which has an
+		// arrow on the right to show or hide it.
+		const bool action = index.parent().parent().isValid();
+		const int in = action ? S(20) : 0;
+		int right = r.right() - S(20);
+		if (index.model()->hasChildren(index)) {
+			const bool open = option.state & QStyle::State_Open;
+			const QPointF c(r.right() - S(16), r.center().y() + 0.5);
+			const qreal w = S(4);
+			QPainterPath path(open ? c + QPointF(-w, -w / 2) : c + QPointF(-w / 2, -w));
+			path.lineTo(open ? c + QPointF(0, w / 2) : c + QPointF(w / 2, 0));
+			path.lineTo(open ? c + QPointF(w, -w / 2) : c + QPointF(-w / 2, w));
+			p->setPen(QPen(ink(hover ? 200 : 120), S(3) / 2.0, Qt::SolidLine, Qt::RoundCap,
+				       Qt::RoundJoin));
+			p->setBrush(Qt::NoBrush);
+			p->drawPath(path);
+			right -= S(16);
 		}
 		// Grip: two columns of three dots, brighter on hover.
 		p->setPen(Qt::NoPen);
-		p->setBrush(QColor(255, 255, 255, hover ? 150 : 70));
-		const qreal gx = r.left() + S(12), gy = r.center().y();
+		p->setBrush(ink(hover ? 150 : 70));
+		const qreal gx = r.left() + S(12) + in, gy = r.center().y();
 		for (int col = 0; col < 2; ++col)
 			for (int row = -1; row <= 1; ++row)
 				p->drawEllipse(QPointF(gx + col * S(4), gy + row * S(4)), S(1) * 1.1, S(1) * 1.1);
 		const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
 		const int is = S(18);
-		const QRect iconRect(r.left() + S(28), r.center().y() - is / 2, is, is);
+		const QRect iconRect(r.left() + S(28) + in, r.center().y() - is / 2, is, is);
 		if (!icon.isNull())
 			icon.paint(p, iconRect);
 		f.setPixelSize(S(13));
 		f.setWeight(QFont::Normal);
 		p->setFont(f);
 		p->setPen(QColor(UIStyles::Colors::TEXT_PRIMARY));
-		p->drawText(QRect(iconRect.right() + S(12), r.top(), r.right() - iconRect.right() - S(20), r.height()),
-			    Qt::AlignLeft | Qt::AlignVCenter, text);
+		const QRect space(iconRect.right() + S(12), r.top(), right - iconRect.right() - S(12), r.height());
+		p->drawText(space, Qt::AlignLeft | Qt::AlignVCenter,
+			    p->fontMetrics().elidedText(text, Qt::ElideRight, space.width()));
 		p->restore();
 	}
 };
@@ -252,6 +278,10 @@ void ToolbarEditPanel::buildUi()
 	paletteLayout->addWidget(palette_);
 	left->addWidget(paletteCard, 1);
 
+	connect(palette_, &QTreeWidget::itemClicked, this, [](QTreeWidgetItem *item, int) {
+		if (item && item->parent() && item->childCount())
+			item->setExpanded(!item->isExpanded());
+	});
 	connect(palette_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
 		if (!editor_ || !item)
 			return;
@@ -454,11 +484,14 @@ void ToolbarEditPanel::populatePalette()
 					     QString::fromUtf8(obs_module_text("StreamUP.Toolbar.Panel.GroupButtons")));
 	QTreeWidgetItem *tools = makeGroup(palette_,
 					   QString::fromUtf8(obs_module_text("StreamUP.Toolbar.Panel.GroupTools")));
+	QTreeWidgetItem *plugins = makeGroup(palette_,
+					     QString::fromUtf8(obs_module_text("StreamUP.Toolbar.Panel.GroupPlugins")));
 	QTreeWidgetItem *status = makeGroup(palette_,
 					    QString::fromUtf8(obs_module_text("StreamUP.Toolbar.Panel.GroupStatus")));
 	QTreeWidgetItem *layout = makeGroup(palette_,
 					    QString::fromUtf8(obs_module_text("StreamUP.Toolbar.Panel.GroupLayout")));
 
+	QTreeWidgetItem *plugin = nullptr;
 	for (const QString &descriptor : ToolbarEditor::paletteDescriptors()) {
 		auto item = ToolbarEditor::createItemFromDescriptor(descriptor);
 		if (!item)
@@ -469,6 +502,10 @@ void ToolbarEditPanel::populatePalette()
 			parent = buttons;
 		else if (descriptor.startsWith(QStringLiteral("dock:")))
 			parent = tools;
+		else if (descriptor.startsWith(QStringLiteral("plugin:")))
+			parent = plugins;
+		else if (descriptor.startsWith(QStringLiteral("action:")) && plugin)
+			parent = plugin; // listed straight after its plugin
 		else if (descriptor.startsWith(QStringLiteral("status:")))
 			parent = status;
 
@@ -476,10 +513,14 @@ void ToolbarEditPanel::populatePalette()
 		row->setIcon(0, ToolbarBuild::iconForItem(item));
 		row->setData(0, kDescriptorRole, descriptor);
 		row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+		if (parent == plugins)
+			plugin = row;
+		if (parent == plugin)
+			row->setText(0, PluginShortcuts::paletteText(descriptor.mid(7)));
 	}
 
 	// An empty group reads as a fault rather than as "nothing here".
-	for (QTreeWidgetItem *group : {buttons, tools, status, layout}) {
+	for (QTreeWidgetItem *group : {buttons, tools, plugins, status, layout}) {
 		group->setHidden(group->childCount() == 0);
 		group->setExpanded(true);
 	}

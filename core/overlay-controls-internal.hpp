@@ -134,6 +134,8 @@ struct Control {
 	QJsonValue defaultValue;
 	QJsonValue value;
 	bool applied = false;
+	// A preset that came with the product put this value here, not the user.
+	bool fromPreset = false;
 	QList<Binding> bindings;
 	// Set on the Bold and Size controls made for a font control: the id of
 	// that font control. The window shows them on the font's own row.

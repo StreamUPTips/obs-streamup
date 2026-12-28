@@ -171,6 +171,7 @@ struct PluginSettings {
     bool sceneOrganiserRememberFolderState;
     bool sceneOrganiserDisablePreviewSwitchingInStudioMode; // Disable preview switching (single-click) when in studio mode
     bool sceneOrganiserDisableTransitionInStudioMode; // Disable transition trigger (double-click) when in studio mode
+    bool sceneOrganiserEnterGoesLive = true; // Enter on a selected scene, or in the search box, sends it live
     bool sceneOrganiserSwitchToNewScene; // Switch to a newly created scene (preview only when studio mode is active)
     int sceneOrganiserItemHeight; // Row height in pixels (19-48, default 24 = native OBS row)
     SceneSwitchMode sceneOrganiserSwitchMode;

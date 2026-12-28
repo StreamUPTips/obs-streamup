@@ -1,4 +1,5 @@
 #include "adjustment-layer.hpp"
+#include "source-icon.hpp"
 #include "version.h"
 
 #include <obs.h>
@@ -1428,35 +1429,21 @@ static void Update(void *data, obs_data_t *settings)
 
 // ---- Registration ----
 
-#if LIBOBS_API_VER >= MAKE_SEMANTIC_VERSION(32, 2, 0)
-// Custom source-list icons (OBS 32.2+). The caller bfree()s the returned
-// string, so hand back the bmalloc'd path from obs_module_file directly.
-static const char *GetDarkIcon(void *type_data)
+static const char *GetDarkIcon(void *)
 {
-	UNUSED_PARAMETER(type_data);
 	return obs_module_file("icons/adjustment-dark.svg");
 }
-static const char *GetLightIcon(void *type_data)
+static const char *GetLightIcon(void *)
 {
-	UNUSED_PARAMETER(type_data);
 	return obs_module_file("icons/adjustment-light.svg");
 }
-#endif
 
 void Register()
 {
-	obs_source_info info = {};
+	SourceIcon::Info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
-#if LIBOBS_API_VER >= MAKE_SEMANTIC_VERSION(32, 2, 0)
-	info.icon_type = OBS_ICON_TYPE_CUSTOM;
-	info.get_dark_icon = GetDarkIcon;
-	info.get_light_icon = GetLightIcon;
-#else
-	info.icon_type = OBS_ICON_TYPE_COLOR;
-#endif
-
 	info.get_name = GetName;
 	info.create = Create;
 	info.destroy = Destroy;
@@ -1470,7 +1457,7 @@ void Register()
 	info.get_defaults = GetDefaults;
 	info.update = Update;
 
-	obs_register_source(&info);
+	SourceIcon::Register(info, GetDarkIcon, GetLightIcon, OBS_ICON_TYPE_COLOR);
 
 	blog(LOG_INFO, "[StreamUP] Adjustment Layer source registered");
 }

@@ -802,7 +802,7 @@ std::string GetWelcomeMessage()
         Ready to dive in? Check out our comprehensive documentation to learn about all the features at your fingertips:
     </p>
     <p style="margin: 8px 0;">
-        <a href="https://streamup.doras.click/docs" style="color: #89b4fa; text-decoration: underline; font-weight: 500;">Read the Documentation</a>
+        <a href="https://docs.streamup.tips" style="color: #89b4fa; text-decoration: underline; font-weight: 500;">Read the Documentation</a>
     </p>
 
     <h3 style="color: #fbbf24; margin: 16px 0 8px 0; font-size: 14px;">Support Our Development</h3>
@@ -1215,18 +1215,10 @@ void CreateSplashDialog(ShowCondition condition)
                     QHBoxLayout* supportButtonLayout = new QHBoxLayout();
                     supportButtonLayout->setSpacing(StreamUP::UIStyles::S(8));
 
-                    auto* kofiBtn = new StreamUP::UIStyles::PillButton("Ko-Fi", "primary");
-                    kofiBtn->setLeadingIcon(QIcon(":images/icons/social/kofi.svg"), 14);
-                    kofiBtn->setToolTip(obs_module_text("StreamUP.SplashScreen.SupportKofiTooltip"));
-                    QObject::connect(kofiBtn, &QPushButton::clicked, []() {
-                        QDesktopServices::openUrl(QUrl("https://ko-fi.com/streamup"));
-                    });
-
-                    auto* patreonBtn = new StreamUP::UIStyles::PillButton("Patreon", "primary");
-                    patreonBtn->setLeadingIcon(QIcon(":images/icons/social/patreon.svg"), 14);
-                    patreonBtn->setToolTip(obs_module_text("StreamUP.SplashScreen.SupportPatreonTooltip"));
-                    QObject::connect(patreonBtn, &QPushButton::clicked, []() {
-                        QDesktopServices::openUrl(QUrl("https://www.patreon.com/streamup"));
+                    auto* premiumBtn = new StreamUP::UIStyles::PillButton(obs_module_text("About.Chunk.Premium"), "primary");
+                    premiumBtn->setToolTip(obs_module_text("StreamUP.SplashScreen.SupportPremiumTooltip"));
+                    QObject::connect(premiumBtn, &QPushButton::clicked, []() {
+                        QDesktopServices::openUrl(QUrl("https://streamup.tips/premium"));
                     });
 
                     auto* andiBtn = new StreamUP::UIStyles::PillButton("Support Andi", "primary");
@@ -1237,8 +1229,7 @@ void CreateSplashDialog(ShowCondition condition)
                     });
 
                     supportButtonLayout->addStretch();
-                    supportButtonLayout->addWidget(kofiBtn);
-                    supportButtonLayout->addWidget(patreonBtn);
+                    supportButtonLayout->addWidget(premiumBtn);
                     supportButtonLayout->addWidget(andiBtn);
                     supportButtonLayout->addStretch();
 
@@ -1450,11 +1441,9 @@ void CreateSplashDialog(ShowCondition condition)
                 {"package", "About.Chunk.Products", "About.Chunk.ProductsLine",
                  {{obs_module_text("About.Chunk.Browse"), "https://streamup.tips/"}}},
                 {"tools", "About.Chunk.Tools", "About.Chunk.ToolsLine",
-                 {{obs_module_text("About.Docs"), "https://streamup.doras.click/docs"}}},
+                 {{obs_module_text("About.Docs"), "https://docs.streamup.tips"}}},
                 {"heart", "About.Chunk.Support", "About.Chunk.SupportLine",
-                 {{obs_module_text("About.Chunk.Premium"), "https://streamup.tips/premium"},
-                  {"Patreon", "https://www.patreon.com/streamup"},
-                  {"Ko-fi", "https://ko-fi.com/streamup"}}},
+                 {{obs_module_text("About.Chunk.Premium"), "https://streamup.tips/premium"}}},
                 {"users", "About.Chunk.Community", "About.Chunk.CommunityLine",
                  {{"Discord", "https://discord.com/invite/RnDKRaVCEu"},
                   {"GitHub", "https://github.com/StreamUPTips/obs-streamup"}}},
@@ -1678,7 +1667,7 @@ void CreateSplashDialog(ShowCondition condition)
 
         auto* docsBtn = new StreamUP::UIStyles::PillButton(obs_module_text("About.Docs"), "neutral");
         QObject::connect(docsBtn, &QPushButton::clicked, []() {
-            QDesktopServices::openUrl(QUrl("https://streamup.doras.click/docs"));
+            QDesktopServices::openUrl(QUrl("https://docs.streamup.tips"));
         });
 
         auto* discordBtn = new StreamUP::UIStyles::PillButton("Discord", "neutral");

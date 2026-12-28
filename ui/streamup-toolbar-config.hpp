@@ -96,6 +96,7 @@ public:
 class DockButtonItem : public ToolbarItem {
 public:
     QString dockButtonType; // "lock_sources", "refresh_audio", etc.
+    QString target;         // what a plugin action acts on, such as a chapter
     QString name;
     QString iconPath;
     QString tooltip;

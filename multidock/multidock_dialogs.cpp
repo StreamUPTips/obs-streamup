@@ -228,9 +228,7 @@ void ShowManageMultiDocksDialog()
             QObject::connect(open, &QPushButton::clicked, &dialog, [id, &dialog]() {
                 if (QMainWindow* main = GetObsMainWindow()) {
                     if (QDockWidget* dock = main->findChild<QDockWidget*>(id)) {
-                        dock->show();
-                        dock->raise();
-                        dock->activateWindow();
+                        RevealDock(dock);
                         dialog.accept();
                     }
                 }

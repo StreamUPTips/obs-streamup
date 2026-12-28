@@ -2,8 +2,12 @@
 #include <streamup/debug-logger.hpp>
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <obs.hpp>
+#include <iterator>
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QSaveFile>
 #include <QString>
 
@@ -105,6 +109,27 @@ obs_data_t *GatherCanvas(const QString &dir, const Canvas &canvas, const QString
     return out;
 }
 
+// OBS saves the collection after almost every change, and these files rarely
+// change in between, so they are only read again when one of them has.
+struct GatheredCanvas {
+    QString fingerprint;
+    OBSDataAutoRelease data;
+};
+GatheredCanvas s_gathered[std::size(kCanvases)];
+
+QString Fingerprint(const QString &dir, const Canvas &canvas, const QString &collection)
+{
+    QString out = collection;
+    auto add = [&out](const QString &path) {
+        const QFileInfo info(path);
+        out += QStringLiteral("|%1:%2").arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch());
+    };
+    add(dir + "/" + canvas.treeFile);
+    for (const char *suffix : kFileSuffixes)
+        add(CollectionFilePath(dir, canvas, collection, suffix));
+    return out;
+}
+
 // True when anything at all is saved locally for this canvas and collection.
 // A canvas that has local data is left alone, so the copy in the collection
 // file can never overwrite something newer.
@@ -175,12 +200,17 @@ void SaveToCollection(obs_data_t *moduleData)
     obs_data_t *blob = obs_data_create();
     bool any = false;
 
-    for (const Canvas &canvas : kCanvases) {
-        obs_data_t *canvasData = GatherCanvas(dir, canvas, collection);
-        if (!canvasData)
+    for (size_t i = 0; i < std::size(kCanvases); ++i) {
+        const Canvas &canvas = kCanvases[i];
+        GatheredCanvas &gathered = s_gathered[i];
+        const QString fingerprint = Fingerprint(dir, canvas, collection);
+        if (gathered.fingerprint != fingerprint) {
+            gathered.data = GatherCanvas(dir, canvas, collection);
+            gathered.fingerprint = fingerprint;
+        }
+        if (!gathered.data)
             continue;
-        obs_data_set_obj(blob, canvas.blobKey, canvasData);
-        obs_data_release(canvasData);
+        obs_data_set_obj(blob, canvas.blobKey, gathered.data);
         any = true;
     }
 
@@ -247,6 +277,8 @@ void Register()
 void Unregister()
 {
     obs_frontend_remove_save_callback(OnSaveLoad, nullptr);
+    for (GatheredCanvas &gathered : s_gathered)
+        gathered = {};
 }
 
 } // namespace CollectionData

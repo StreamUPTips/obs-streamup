@@ -34,6 +34,7 @@
 #include <QDesktopServices>
 #include <QProcess>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QApplication>
 #include <QGuiApplication>
@@ -230,10 +231,9 @@ static QWidget *FailedRowsCard(const std::vector<std::string> &failed_modules)
 	auto *list = new kit::RowList();
 	const auto &allPlugins = StreamUP::GetAllPlugins();
 	std::map<std::string, ModuleLoadFailure> loadFailures;
-	if (char *logPath = StreamUP::PathUtils::GetOBSLogPath()) {
-		loadFailures = GetModuleLoadFailures(logPath);
-		bfree(logPath);
-	}
+	std::string log;
+	if (ReadCurrentOBSLog(log))
+		loadFailures = GetModuleLoadFailures(log);
 	for (const std::string &module_name : failed_modules) {
 		const StreamUP::PluginInfo *info = nullptr;
 		std::string friendly;
@@ -282,6 +282,22 @@ static QWidget *FailedRowsCard(const std::vector<std::string> &failed_modules)
 			     nullptr, reason);
 	}
 	return list;
+}
+
+// Where this OBS loads plugins from, worked out from where it loaded StreamUP.
+// Builds for OBS 30 to 32 hold obs-plugins and data folders that go over the OBS
+// folder itself, so that layout opens the folder above obs-plugins.
+static QString PluginsFolder()
+{
+	const char *binary = obs_get_module_binary_path(obs_current_module());
+	if (!binary)
+		return QString();
+	const QString path = QDir::cleanPath(QFileInfo(QString::fromUtf8(binary)).absoluteFilePath());
+	const int old = path.lastIndexOf(QStringLiteral("/obs-plugins/"), -1, Qt::CaseInsensitive);
+	if (old >= 0)
+		return path.left(old);
+	const int home = path.lastIndexOf(QStringLiteral("/plugins/"), -1, Qt::CaseInsensitive);
+	return home >= 0 ? path.left(home + 8) : QString();
 }
 
 // Plugins switched off in OBS: nothing to download, so the line says where the
@@ -457,6 +473,19 @@ void ShowPluginIssues(const PluginIssues &issues, std::function<void()> continue
 		body->addStretch(1);
 
 		// Action buttons → footer's right-anchored slot.
+		// After Get, the files still have to go somewhere.
+		if (hasMissing || hasUpdates || hasFailedToLoad) {
+			const QString pluginsFolder = PluginsFolder();
+			if (!pluginsFolder.isEmpty()) {
+				auto *folderButton = new su::PillButton(obs_module_text("Plugin.Button.PluginsFolder"), "neutral");
+				folderButton->setToolTip(QDir::toNativeSeparators(pluginsFolder));
+				QObject::connect(folderButton, &QPushButton::clicked, [pluginsFolder]() {
+					QDesktopServices::openUrl(QUrl::fromLocalFile(pluginsFolder));
+				});
+				shell.footerButtons->addWidget(folderButton);
+			}
+		}
+
 		// Continue Anyway is a risky action → "primary"; OK is the neutral dismiss.
 		if (continueCallback) {
 			auto *continueButton = new su::PillButton(obs_module_text("Plugin.Button.InstallAnyway"), "outline");
@@ -636,8 +665,8 @@ bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile)
 
 	std::map<std::string, std::string> missing_modules;
 	std::map<std::string, std::string> version_mismatch_modules;
-	char *filepath = StreamUP::PathUtils::GetOBSLogPath();
-	if (filepath == nullptr) {
+	std::string log;
+	if (!ReadCurrentOBSLog(log)) {
 		return false;
 	}
 
@@ -657,8 +686,8 @@ bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile)
 			// For theme checking, use the theme-specific search function
 			installed_version = SearchThemeFileForVersion("Version:");
 		} else {
-			// Regular plugin checking in log files
-			installed_version = SearchStringInFileForVersion(filepath, search_string.c_str());
+			// Regular plugin checking in the log
+			installed_version = FindVersionInLog(log, search_string);
 		}
 
 		if (installed_version.empty() && plugin_info.required) {
@@ -673,10 +702,8 @@ bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile)
 	// "missing" above (it never logs a version), so fold it in as its own
 	// failure - it's still a required plugin that isn't working.
 	std::map<std::string, bool> disabled_plugins =
-		ResolveDisabledRequiredPlugins(SearchDisabledModulesInLogFile(filepath), missing_modules,
+		ResolveDisabledRequiredPlugins(FindDisabledModules(log), missing_modules,
 					       version_mismatch_modules);
-
-	bfree(filepath);
 
 	return missing_modules.empty() && version_mismatch_modules.empty() && disabled_plugins.empty();
 }
@@ -691,8 +718,8 @@ bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile)
 
 	std::map<std::string, std::string> missing_modules;
 	std::map<std::string, std::string> version_mismatch_modules;
-	char *filepath = StreamUP::PathUtils::GetOBSLogPath();
-	if (filepath == nullptr) {
+	std::string log;
+	if (!ReadCurrentOBSLog(log)) {
 		return false;
 	}
 
@@ -712,8 +739,8 @@ bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile)
 			// For theme checking, use the theme-specific search function
 			installed_version = SearchThemeFileForVersion("Version:");
 		} else {
-			// Regular plugin checking in log files
-			installed_version = SearchStringInFileForVersion(filepath, search_string.c_str());
+			// Regular plugin checking in the log
+			installed_version = FindVersionInLog(log, search_string);
 		}
 
 		if (installed_version.empty() && plugin_info.required) {
@@ -726,10 +753,8 @@ bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile)
 
 	// Fold switched-off required plugins into their own bucket (see above).
 	std::map<std::string, bool> disabled_plugins =
-		ResolveDisabledRequiredPlugins(SearchDisabledModulesInLogFile(filepath), missing_modules,
+		ResolveDisabledRequiredPlugins(FindDisabledModules(log), missing_modules,
 					       version_mismatch_modules);
-
-	bfree(filepath);
 
 	bool hasUpdates = !version_mismatch_modules.empty();
 	bool hasMissingPlugins = !missing_modules.empty();
@@ -826,102 +851,90 @@ static bool IsLikelyGitHash(const std::string &version) {
 	return false;
 }
 
-std::string SearchStringInFileForVersion(const char *path, const char *search)
+bool ReadCurrentOBSLog(std::string &log)
 {
-	// Look up the most recent file each time (no static caching - avoids thread safety issues)
-	QString current_path = QString::fromLocal8Bit(path);
-	QString filepath = PathUtils::GetMostRecentFile(current_path);
+	log.clear();
+	char *logDir = StreamUP::PathUtils::GetOBSLogPath();
+	if (!logDir)
+		return false;
+	const QString path = PathUtils::GetMostRecentFile(QString::fromUtf8(logDir), QStringLiteral("*.txt"));
+	bfree(logDir);
+	if (path.isEmpty())
+		return false;
 
-	if (filepath.isEmpty()) {
-		return "";
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "Failed to open log file: %s",
+						      path.toUtf8().constData());
+		return false;
 	}
+	log = file.readAll().toStdString();
+	return true;
+}
 
-	FILE *file = fopen(filepath.toLocal8Bit().constData(), "r");
-	if (!file) {
-		return "";
+// The first version number in a piece of text, longest format first
+// (x.y.z.w, x.y.z, x.y, x), passing over anything that looks like a git hash.
+static std::string FirstVersionIn(const std::string &text)
+{
+	static const std::regex formats[] = {
+		std::regex("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"),
+		std::regex("[0-9]+\\.[0-9]+\\.[0-9]+"),
+		std::regex("[0-9]+\\.[0-9]+"),
+		std::regex("[0-9]+"),
+	};
+	for (const std::regex &format : formats) {
+		std::smatch match;
+		if (std::regex_search(text, match, format) && !IsLikelyGitHash(match.str(0)))
+			return match.str(0);
 	}
-	
-	char line[1024]; // Further increased buffer size
-	// Support 4-digit (x.y.z.w), 3-digit (x.y.z), 2-digit (x.y), and single (x) version formats
-	static const std::regex version_regex_quad("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_triple("[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_double("[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_single("[0-9]+");
-	const size_t search_len = strlen(search);
+	return "";
+}
+
+// A version line is short. Cutting very long lines keeps std::regex, which
+// recurses on MSVC, away from the huge ones some plugins log.
+static constexpr size_t kMaxLineLength = 1024;
+
+std::string FindVersionInLog(const std::string &log, const std::string &search)
+{
+	// find("") matches at every byte, see IsUpdateCheckSkipped.
+	if (search.empty())
+		return "";
 
 	std::string best_version;
 	int best_priority = -1; // Higher number = better priority
 
-	while (fgets(line, sizeof(line), file)) {
-		std::string line_str(line);
+	for (size_t pos = log.find(search); pos != std::string::npos; pos = log.find(search, pos + 1)) {
+		size_t line_start = log.rfind('\n', pos);
+		line_start = (line_start == std::string::npos) ? 0 : line_start + 1;
+		size_t line_end = log.find('\n', pos);
+		if (line_end == std::string::npos)
+			line_end = log.length();
+		const std::string line = log.substr(line_start, std::min(line_end - line_start, kMaxLineLength));
 
 		// Skip filtered lines (Qt Version, OBS Version, etc.)
-		if (ShouldFilterOutLine(line_str)) {
+		if (ShouldFilterOutLine(line))
 			continue;
-		}
 
-		char *found_ptr = strstr(line, search);
-		if (found_ptr) {
-			// Extract only the text after search string until end of line (not entire file!)
-			std::string remaining_line(found_ptr + search_len);
-			size_t newline_pos = remaining_line.find('\n');
-			if (newline_pos != std::string::npos) {
-				remaining_line = remaining_line.substr(0, newline_pos);
-			}
+		// "loaded" lines beat lines with "Version", which beat the rest
+		int priority = 1;
+		if (line.find("loaded") != std::string::npos || line.find("Loaded") != std::string::npos)
+			priority = 10;
+		else if (line.find("Version") != std::string::npos)
+			priority = 5;
+		if (priority <= best_priority)
+			continue;
 
-			std::smatch match;
-			std::string found_version;
-			int priority = 0;
-
-			// Determine priority based on context
-			if (line_str.find("loaded") != std::string::npos || line_str.find("Loaded") != std::string::npos) {
-				priority = 10; // Highest priority for "loaded" messages
-			} else if (line_str.find("Version") != std::string::npos) {
-				priority = 5; // Medium priority for lines containing "Version"
-			} else {
-				priority = 1; // Lowest priority for other matches
-			}
-
-			// Try to find version in order: 4-digit -> 3-digit -> 2-digit -> single
-			if (std::regex_search(remaining_line, match, version_regex_quad)) {
-				std::string version = match.str(0);
-				if (!IsLikelyGitHash(version)) {
-					found_version = version;
-				}
-			}
-
-			if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_triple)) {
-				std::string version = match.str(0);
-				if (!IsLikelyGitHash(version)) {
-					found_version = version;
-				}
-			}
-
-			// If triple version was a git hash or not found, try double version
-			if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_double)) {
-				std::string version = match.str(0);
-				if (!IsLikelyGitHash(version)) {
-					found_version = version;
-				}
-			}
-
-			// If neither triple nor double version found, try single version
-			if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_single)) {
-				std::string version = match.str(0);
-				if (!IsLikelyGitHash(version)) {
-					found_version = version;
-				}
-			}
-
-			// Update best version if we found a better one
-			if (!found_version.empty() && priority > best_priority) {
-				best_version = found_version;
-				best_priority = priority;
-			}
+		// Only the rest of this line, after the search string
+		const size_t rest = pos + search.length();
+		if (rest >= line_end)
+			continue;
+		const std::string version = FirstVersionIn(log.substr(rest, std::min(line_end - rest, kMaxLineLength)));
+		if (!version.empty()) {
+			best_version = version;
+			best_priority = priority;
 		}
 	}
 
-	fclose(file);
 	return best_version;
 }
 
@@ -986,98 +999,14 @@ std::string SearchThemeFileForVersion(const char *search)
 		bfree(module_config_path);
 	}
 	
-	// Support 4-digit (x.y.z.w), 3-digit (x.y.z), 2-digit (x.y), and single (x) version formats
-	static const std::regex version_regex_quad("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_triple("[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_double("[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_single("[0-9]+");
-	const size_t search_len = strlen(search);
-
 	// Try each potential theme file location
 	for (const QString& themePath : themePaths) {
-		FILE *file = fopen(themePath.toLocal8Bit().constData(), "r");
-		if (!file) {
-			continue; // Try next path
-		}
-
-		char line[1024];
-		std::string best_version;
-		int best_priority = -1;
-
-		while (fgets(line, sizeof(line), file)) {
-			std::string line_str(line);
-
-			// Skip filtered lines (Qt Version, OBS Version, etc.)
-			if (ShouldFilterOutLine(line_str)) {
-				continue;
-			}
-
-			char *found_ptr = strstr(line, search);
-			if (found_ptr) {
-				// Extract only the text after search string until end of line (not entire file!)
-				std::string remaining_line(found_ptr + search_len);
-				size_t newline_pos = remaining_line.find('\n');
-				if (newline_pos != std::string::npos) {
-					remaining_line = remaining_line.substr(0, newline_pos);
-				}
-
-				std::smatch match;
-				std::string found_version;
-				int priority = 0;
-
-				// Determine priority based on context
-				if (line_str.find("loaded") != std::string::npos || line_str.find("Loaded") != std::string::npos) {
-					priority = 10; // Highest priority for "loaded" messages
-				} else if (line_str.find("Version") != std::string::npos) {
-					priority = 5; // Medium priority for lines containing "Version"
-				} else {
-					priority = 1; // Lowest priority for other matches
-				}
-
-				// Try to find version in order: 4-digit -> 3-digit -> 2-digit -> single
-				if (std::regex_search(remaining_line, match, version_regex_quad)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_triple)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// If triple version was a git hash or not found, try double version
-				if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_double)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// If neither triple nor double version found, try single version
-				if (found_version.empty() && std::regex_search(remaining_line, match, version_regex_single)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// Update best version if we found a better one
-				if (!found_version.empty() && priority > best_priority) {
-					best_version = found_version;
-					best_priority = priority;
-				}
-			}
-		}
-		fclose(file);
-
-		// If we found a version in this theme file, return it
-		if (!best_version.empty()) {
-			return best_version;
-		}
+		QFile file(themePath);
+		if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+			continue;
+		const std::string version = FindVersionInLog(file.readAll().toStdString(), search);
+		if (!version.empty())
+			return version;
 	}
 
 	return ""; // Theme file not found or version not found
@@ -1100,169 +1029,6 @@ bool IsUpdateCheckSkipped(const std::string &searchString)
 	return searchString.find(kIgnoreMarker) != std::string::npos;
 }
 
-std::vector<std::pair<std::string, std::string>> GetInstalledPlugins()
-{
-	std::vector<std::pair<std::string, std::string>> installedPlugins;
-	char *filepath = StreamUP::PathUtils::GetOBSLogPath();
-	if (filepath == nullptr) {
-		return installedPlugins;
-	}
-
-	// Read the log file once and cache its content
-	QString logfile = PathUtils::GetMostRecentFile(QString::fromLocal8Bit(filepath));
-	if (logfile.isEmpty()) {
-		bfree(filepath);
-		return installedPlugins;
-	}
-	
-	FILE *file = fopen(logfile.toLocal8Bit().constData(), "r");
-	if (!file) {
-		bfree(filepath);
-		return installedPlugins;
-	}
-	
-	// Read entire file content once
-	std::string file_content;
-	char buffer[4096];
-	while (fgets(buffer, sizeof(buffer), file)) {
-		file_content += buffer;
-	}
-	fclose(file);
-
-	const auto& allPlugins = StreamUP::GetAllPlugins();
-	installedPlugins.reserve(allPlugins.size()); // Reserve capacity for performance
-
-	// Support 4-digit (x.y.z.w), 3-digit (x.y.z), 2-digit (x.y), and single (x) version formats
-	static const std::regex version_regex_quad("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_triple("[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_double("[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_single("[0-9]+");
-
-	for (const auto &module : allPlugins) {
-		const std::string &plugin_name = module.first;
-		const StreamUP::PluginInfo &plugin_info = module.second;
-		const std::string &search_string = plugin_info.searchString;
-
-		// The other three scan loops guard on this; this one didn't. These
-		// plugins are reported separately by GetUncheckablePlugins().
-		if (IsUpdateCheckSkipped(search_string)) {
-			continue;
-		}
-
-		std::string installed_version;
-		// Check if this is a theme entry (special handling)
-		if (search_string.find("[THEME_CHECK]") != std::string::npos) {
-			// For theme checking, use the theme-specific search function
-			installed_version = SearchThemeFileForVersion("Version:");
-		} else {
-			// Search in log file content for regular plugins with prioritization
-			std::string best_version;
-			int best_priority = -1;
-			size_t search_pos = 0;
-
-			// Use the API-provided search string directly since we know they are specific
-			std::vector<std::string> search_strings_to_try;
-			search_strings_to_try.push_back(search_string);
-
-			// Try each search string in order of preference
-			for (const auto& current_search : search_strings_to_try) {
-				search_pos = 0;
-				bool found_match = false;
-
-				// Find all occurrences of the current search string
-				while ((search_pos = file_content.find(current_search, search_pos)) != std::string::npos) {
-					found_match = true;
-					// Find the start and end of the current line
-					size_t line_start = file_content.rfind('\n', search_pos);
-					line_start = (line_start == std::string::npos) ? 0 : line_start + 1;
-					size_t line_end = file_content.find('\n', search_pos);
-					line_end = (line_end == std::string::npos) ? file_content.length() : line_end;
-
-					std::string line = file_content.substr(line_start, line_end - line_start);
-
-					// Skip filtered lines (Qt Version, OBS Version, etc.)
-					if (ShouldFilterOutLine(line)) {
-						search_pos++;
-						continue;
-					}
-
-					// Only search within the current line, not the entire remaining file
-					size_t remaining_start = search_pos + current_search.length();
-					size_t remaining_end = line_end;
-					std::string remaining = file_content.substr(remaining_start, remaining_end - remaining_start);
-					std::smatch match;
-					std::string found_version;
-					int priority = 0;
-
-
-					// Determine priority based on context
-					if (line.find("loaded") != std::string::npos || line.find("Loaded") != std::string::npos) {
-						priority = 10; // Highest priority for "loaded" messages
-					} else if (line.find("Version") != std::string::npos) {
-						priority = 5; // Medium priority for lines containing "Version"
-					} else {
-						priority = 1; // Lowest priority for other matches
-					}
-
-					// Try to find version in order: 4-digit -> 3-digit -> 2-digit -> single
-					if (std::regex_search(remaining, match, version_regex_quad)) {
-						std::string version = match.str(0);
-						if (!IsLikelyGitHash(version)) {
-							found_version = version;
-						}
-					}
-
-					if (found_version.empty() && std::regex_search(remaining, match, version_regex_triple)) {
-						std::string version = match.str(0);
-						if (!IsLikelyGitHash(version)) {
-							found_version = version;
-						}
-					}
-
-					// If triple version was a git hash or not found, try double version
-					if (found_version.empty() && std::regex_search(remaining, match, version_regex_double)) {
-						std::string version = match.str(0);
-						if (!IsLikelyGitHash(version)) {
-							found_version = version;
-						}
-					}
-
-					// If neither triple nor double version found, try single version
-					if (found_version.empty() && std::regex_search(remaining, match, version_regex_single)) {
-						std::string version = match.str(0);
-						if (!IsLikelyGitHash(version)) {
-							found_version = version;
-						}
-					}
-
-					// Update best version if we found a better one
-					if (!found_version.empty() && priority > best_priority) {
-						best_version = found_version;
-						best_priority = priority;
-					}
-
-					search_pos++;
-				}
-
-				// If we found a good match with the current search string, stop trying other patterns
-				if (found_match && !best_version.empty()) {
-					break;
-				}
-			}
-
-			installed_version = best_version;
-		}
-
-		// Add to installed plugins list if version was found
-		if (!installed_version.empty()) {
-			installedPlugins.emplace_back(plugin_name, installed_version);
-		}
-	}
-
-	bfree(filepath);
-	return installedPlugins;
-}
-
 //-------------------EFFICIENT CACHING FUNCTIONS-------------------
 void PerformPluginCheckAndCache(bool checkAllPlugins)
 {
@@ -1273,50 +1039,26 @@ void PerformPluginCheckAndCache(bool checkAllPlugins)
 
 	std::map<std::string, std::string> missing_modules;
 	std::map<std::string, std::string> version_mismatch_modules;
-	char *filepath = StreamUP::PathUtils::GetOBSLogPath();
-	if (filepath == nullptr) {
+	// One read of the log answers everything below.
+	std::string log;
+	if (!ReadCurrentOBSLog(log)) {
 		return;
 	}
 
-	// Read the log file once and cache its content for efficient checking
-	QString logfile = PathUtils::GetMostRecentFile(QString::fromLocal8Bit(filepath));
-	if (logfile.isEmpty()) {
-		bfree(filepath);
-		return;
-	}
-	
-	FILE *file = fopen(logfile.toLocal8Bit().constData(), "r");
-	if (!file) {
-		bfree(filepath);
-		return;
-	}
-	
-	// Read entire file content once
-	std::string file_content;
-	char buffer[4096];
-	while (fgets(buffer, sizeof(buffer), file)) {
-		file_content += buffer;
-	}
-	fclose(file);
-
-	// Get failed to load plugins BEFORE freeing filepath
-	std::vector<std::string> failedToLoad = SearchFailedToLoadModulesInLogFile(filepath);
+	std::vector<std::string> failedToLoad = FindFailedModules(log);
 
 	// Modules OBS skipped because they're switched off (plugin manager or safe
 	// mode). These never log a version line, so they'd otherwise be reported as
 	// missing - resolved to friendly plugin names below.
-	std::map<std::string, bool> disabledModules = SearchDisabledModulesInLogFile(filepath);
+	std::map<std::string, bool> disabledModules = FindDisabledModules(log);
 
-	bfree(filepath);
+	// Every listed plugin goes in the installed list. Missing and outdated only
+	// look at pluginsToCheck.
+	const auto& allPlugins = StreamUP::GetAllPlugins();
+	std::vector<std::pair<std::string, std::string>> installedPlugins;
+	installedPlugins.reserve(allPlugins.size());
 
-	// Support 4-digit (x.y.z.w), 3-digit (x.y.z), 2-digit (x.y), and single (x) version formats
-	static const std::regex version_regex_quad("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_triple("[0-9]+\\.[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_double("[0-9]+\\.[0-9]+");
-	static const std::regex version_regex_single("[0-9]+");
-
-	// Check plugins based on parameter (all plugins or just required ones)
-	for (const auto &module : pluginsToCheck) {
+	for (const auto &module : allPlugins) {
 		const std::string &plugin_name = module.first;
 		const StreamUP::PluginInfo &plugin_info = module.second;
 		const std::string &required_version = plugin_info.version;
@@ -1326,92 +1068,16 @@ void PerformPluginCheckAndCache(bool checkAllPlugins)
 			continue;
 		}
 
-		// Search for version
-		std::string installed_version;
-		// Check if this is a theme entry (special handling)
-		if (search_string.find("[THEME_CHECK]") != std::string::npos) {
-			// For theme checking, use the theme-specific search function
-			installed_version = SearchThemeFileForVersion("Version:");
-		} else {
-			// Search in cached log file content for regular plugins with prioritization
-			std::string best_version;
-			int best_priority = -1;
-			size_t search_pos = 0;
+		// The theme is not a module, so its version comes from its own file.
+		const std::string installed_version = search_string.find("[THEME_CHECK]") != std::string::npos
+							      ? SearchThemeFileForVersion("Version:")
+							      : FindVersionInLog(log, search_string);
 
-			// Find all occurrences of the search string
-			while ((search_pos = file_content.find(search_string, search_pos)) != std::string::npos) {
-				// Find the start and end of the current line
-				size_t line_start = file_content.rfind('\n', search_pos);
-				line_start = (line_start == std::string::npos) ? 0 : line_start + 1;
-				size_t line_end = file_content.find('\n', search_pos);
-				line_end = (line_end == std::string::npos) ? file_content.length() : line_end;
-
-				std::string line = file_content.substr(line_start, line_end - line_start);
-
-				// Skip filtered lines (Qt Version, OBS Version, etc.)
-				if (ShouldFilterOutLine(line)) {
-					search_pos++;
-					continue;
-				}
-
-				// Only search within the current line, not the entire remaining file
-				size_t remaining_start = search_pos + search_string.length();
-				size_t remaining_end = line_end;
-				std::string remaining = file_content.substr(remaining_start, remaining_end - remaining_start);
-				std::smatch match;
-				std::string found_version;
-				int priority = 0;
-
-				// Determine priority based on context
-				if (line.find("loaded") != std::string::npos || line.find("Loaded") != std::string::npos) {
-					priority = 10; // Highest priority for "loaded" messages
-				} else if (line.find("Version") != std::string::npos) {
-					priority = 5; // Medium priority for lines containing "Version"
-				} else {
-					priority = 1; // Lowest priority for other matches
-				}
-
-				// Try to find version in order: 4-digit -> 3-digit -> 2-digit -> single
-				if (std::regex_search(remaining, match, version_regex_quad)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				if (found_version.empty() && std::regex_search(remaining, match, version_regex_triple)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// If triple version was a git hash or not found, try double version
-				if (found_version.empty() && std::regex_search(remaining, match, version_regex_double)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// If neither triple nor double version found, try single version
-				if (found_version.empty() && std::regex_search(remaining, match, version_regex_single)) {
-					std::string version = match.str(0);
-					if (!IsLikelyGitHash(version)) {
-						found_version = version;
-					}
-				}
-
-				// Update best version if we found a better one
-				if (!found_version.empty() && priority > best_priority) {
-					best_version = found_version;
-					best_priority = priority;
-				}
-
-				search_pos++;
-			}
-
-			installed_version = best_version;
+		if (!installed_version.empty()) {
+			installedPlugins.emplace_back(plugin_name, installed_version);
+		}
+		if (pluginsToCheck.find(plugin_name) == pluginsToCheck.end()) {
+			continue;
 		}
 
 		// For missing plugins, only add to missing list if it's a required plugin
@@ -1460,10 +1126,7 @@ void PerformPluginCheckAndCache(bool checkAllPlugins)
 	std::map<std::string, bool> disabled_plugins = ResolveDisabledPlugins(
 		disabledModules, missing_modules, version_mismatch_modules, /*requiredOnly=*/false);
 
-	// Get all installed plugins for cache
-	std::vector<std::pair<std::string, std::string>> installedPlugins = GetInstalledPlugins();
-
-	// Cache the results (failedToLoad was already retrieved earlier)
+	// Cache the results
 	StreamUP::PluginState::PluginCheckResults results;
 	results.missingPlugins = std::move(missing_modules);
 	results.outdatedPlugins = std::move(version_mismatch_modules);
@@ -1680,39 +1343,16 @@ void ShowCachedPluginUpdatesDialogSilent()
 			 requiredDisabled);
 }
 
-std::vector<std::string> SearchFailedToLoadModulesInLogFile(const char *logPath)
+std::vector<std::string> FindFailedModules(const std::string &log)
 {
 	std::vector<std::string> failed_modules;
+	static const std::regex module_not_loaded_regex("Module '([^']+)' not loaded");
 
-	if (!logPath) {
-		StreamUP::DebugLogger::LogError("PluginManager", "SearchFailedToLoadModulesInLogFile: logPath is null");
-		return failed_modules;
-	}
-
-	std::string filepath;
-	try {
-		filepath = StreamUP::PathUtils::GetMostRecentTxtFile(logPath);
-	} catch (const std::exception& e) {
-		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "Failed to get most recent log file from %s: %s", logPath, e.what());
-		return failed_modules;
-	}
-
-	if (filepath.empty()) {
-		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "No log file found in: %s", logPath);
-		return failed_modules;
-	}
-
-	FILE *file = fopen(filepath.c_str(), "r");
-	if (!file) {
-		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "Failed to open log file: %s", filepath.c_str());
-		return failed_modules;
-	}
-
-	char line[512];
-	std::regex module_not_loaded_regex("Module '([^']+)' not loaded");
-
-	while (fgets(line, sizeof(line), file) != NULL) {
-		std::string str_line(line);
+	std::istringstream lines(log);
+	std::string str_line;
+	while (std::getline(lines, str_line)) {
+		if (str_line.size() > kMaxLineLength || str_line.find("' not loaded") == std::string::npos)
+			continue;
 		std::smatch match;
 
 		// Look for pattern: Module '../../obs-plugins/64bit/source-defaults.dll' not loaded
@@ -1740,8 +1380,6 @@ std::vector<std::string> SearchFailedToLoadModulesInLogFile(const char *logPath)
 		}
 	}
 
-	fclose(file);
-
 	// Sort alphabetically (case-insensitive)
 	std::sort(failed_modules.begin(), failed_modules.end(), [](const std::string &a, const std::string &b) {
 		return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char char1, char char2) {
@@ -1752,29 +1390,9 @@ std::vector<std::string> SearchFailedToLoadModulesInLogFile(const char *logPath)
 	return failed_modules;
 }
 
-std::map<std::string, bool> SearchDisabledModulesInLogFile(const char *logPath)
+std::map<std::string, bool> FindDisabledModules(const std::string &log)
 {
 	std::map<std::string, bool> disabled_modules;
-
-	if (!logPath) {
-		StreamUP::DebugLogger::LogError("PluginManager", "SearchDisabledModulesInLogFile: logPath is null");
-		return disabled_modules;
-	}
-
-	std::string filepath;
-	try {
-		filepath = StreamUP::PathUtils::GetMostRecentTxtFile(logPath);
-	} catch (const std::exception &e) {
-		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "SearchDisabledModulesInLogFile: %s", e.what());
-		return disabled_modules;
-	}
-
-	if (filepath.empty())
-		return disabled_modules;
-
-	FILE *file = fopen(filepath.c_str(), "r");
-	if (!file)
-		return disabled_modules;
 
 	// libobs logs one of these when it skips a module it found on disk:
 	//   Skipping module 'name', is disabled       <- switched off in the plugin manager
@@ -1783,9 +1401,11 @@ std::map<std::string, bool> SearchDisabledModulesInLogFile(const char *logPath)
 	static const std::regex disabled_regex("Skipping module '([^']+)', is disabled");
 	static const std::regex safe_mode_regex("Skipping module '([^']+)', not on safe list");
 
-	char line[512];
-	while (fgets(line, sizeof(line), file) != NULL) {
-		std::string str_line(line);
+	std::istringstream lines(log);
+	std::string str_line;
+	while (std::getline(lines, str_line)) {
+		if (str_line.size() > kMaxLineLength || str_line.find("Skipping module '") == std::string::npos)
+			continue;
 		std::smatch match;
 
 		bool safeMode = false;
@@ -1823,50 +1443,26 @@ std::map<std::string, bool> SearchDisabledModulesInLogFile(const char *logPath)
 			it->second = true;
 	}
 
-	fclose(file);
 	return disabled_modules;
 }
 
-std::map<std::string, ModuleLoadFailure> GetModuleLoadFailures(const char *logPath)
+std::map<std::string, ModuleLoadFailure> GetModuleLoadFailures(const std::string &log)
 {
 	std::map<std::string, ModuleLoadFailure> failures;
 
-	if (!logPath) {
-		StreamUP::DebugLogger::LogError("PluginManager", "GetModuleLoadFailures: logPath is null");
-		return failures;
-	}
-
-	std::string filepath;
-	try {
-		filepath = StreamUP::PathUtils::GetMostRecentTxtFile(logPath);
-	} catch (const std::exception &e) {
-		StreamUP::DebugLogger::LogErrorFormat("PluginManager", "GetModuleLoadFailures: %s", e.what());
-		return failures;
-	}
-
-	if (filepath.empty())
-		return failures;
-
-	FILE *file = fopen(filepath.c_str(), "r");
-	if (!file)
-		return failures;
-
-	// Read the whole log into lines so we can look backwards from a
-	// "not loaded" line to the reason line that precedes it.
+	// Split into lines so we can look backwards from a "not loaded" line to
+	// the reason line that precedes it.
 	std::vector<std::string> lines;
-	char buf[1024];
-	while (fgets(buf, sizeof(buf), file) != NULL) {
-		std::string l(buf);
-		while (!l.empty() && (l.back() == '\n' || l.back() == '\r'))
-			l.pop_back();
+	std::istringstream stream(log);
+	for (std::string l; std::getline(stream, l);)
 		lines.push_back(std::move(l));
-	}
-	fclose(file);
 
 	static const std::regex module_not_loaded_regex("Module '([^']+)' not loaded");
 
 	for (size_t i = 0; i < lines.size(); ++i) {
 		std::smatch match;
+		if (lines[i].size() > kMaxLineLength || lines[i].find("' not loaded") == std::string::npos)
+			continue;
 		if (!std::regex_search(lines[i], match, module_not_loaded_regex) || match.size() <= 1)
 			continue;
 
