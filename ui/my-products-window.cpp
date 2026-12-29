@@ -369,12 +369,10 @@ public:
 		shell.footer->insertWidget(0, m_status);
 		m_status->hide();
 
-#ifdef _WIN32
 		auto *install = new su::PillButton(T("MyProducts.Install"), "outline");
 		shell.footerButtons->addWidget(install);
 		QObject::connect(install, &QPushButton::clicked, this,
 				 []() { StreamUP::FileManager::LoadStreamupFileWithWarning(); });
-#endif
 		auto *done = new su::PillButton(T("OverlayControls.Button.Done"), "primary");
 		shell.footerButtons->addWidget(done);
 		QObject::connect(done, &QPushButton::clicked, this, &QDialog::close);
@@ -551,11 +549,7 @@ private:
 	{
 		QWidget *empty = StreamUP::Kit::EmptyState(
 			QString(), T("MyProducts.EmptyTitle"),
-#ifdef _WIN32
 			T("MyProducts.Install"), []() { StreamUP::FileManager::LoadStreamupFileWithWarning(); },
-#else
-			QString(), {},
-#endif
 			StreamUP::Kit::MembershipCard(StreamUP::Kit::MemberStyle::Card));
 		m_list->addWidget(empty, 1);
 	}

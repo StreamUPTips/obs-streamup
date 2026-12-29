@@ -17,6 +17,7 @@
 - **Quicker Plugin Checks** Checking your plugins now takes about half the time.
 - **Plugins Folder Button** When a plugin is missing or out of date, one click opens the folder it goes in.
 - **Enter In The Scene Organiser** You can now stop Enter sending a scene live.
+- **Installing Products On Mac And Linux** The install options are in the menu there too, and StreamUP tells you when a product needs Streamer.bot.
 - **Taking Docks Out Of A MultiDock** Drag one out, or press the new minus button and pick it. It's a normal dock again.
 - **Dragging Docks Into A MultiDock** Drag a dock over a MultiDock, then drop it on the box you want: inside it, or a tab next to it.
 
@@ -46,6 +47,8 @@
 - **Settings Kept Safe** If a save gets cut short, StreamUP goes back to your last good settings.
 - **Changing Theme** Leaving the StreamUP theme could remove the buttons in Aitum's docks.
 - **Turning Multi-Dock Off** Its docks go back to OBS instead of disappearing.
+- **Closing OBS On A Mac** Lots of StreamUP pop-up messages with the screen locked could leave OBS stuck as it closed.
+- **First Launch On Mac And Linux** StreamUP's windows use your theme's colours straight away.
 - **WebSocket Commands** The window now lists grouping, showing and hiding the sources you have selected.
 
 ---

@@ -22,6 +22,7 @@
 - **Quicker Plugin Checks.** Checking your plugins now takes about half the time.
 - **Plugins Folder Button.** When a plugin is missing or out of date, one click opens the folder it goes in.
 - **Enter In The Scene Organiser.** You can now stop Enter sending a scene live.
+- **Installing Products On Mac And Linux.** Install a Product, Check Product Requirements and Browse Products are in the menu there too. If a product needs Streamer.bot, StreamUP tells you before installing it.
 - **Taking A Dock Out Of A MultiDock.** Drag it out by its title, press its pop-out button, right-click it, or use the new minus button and pick it. It floats next to the MultiDock, ready to put where you like.
 - **Dragging A Dock Into A MultiDock.** Drag a dock over a MultiDock and two boxes show up. Drop it on one to put it inside, or on the other to make it a tab next to the MultiDock.
 
@@ -54,6 +55,8 @@
 - **Hotkeys.** F13 to F24, the number pad, punctuation and Shift with a number all work. Before, they could wipe the hotkey you had.
 - **Restore.** If a file couldn't be put back, every later close of OBS could write the old backup over your newer scenes. It now tries once more, then tells you.
 - **Restore And Close OBS.** The button now closes OBS, as it says.
+- **Closing OBS On A Mac.** Lots of StreamUP pop-up messages with the screen locked could leave OBS stuck as it closed.
+- **First Launch On Mac And Linux.** StreamUP's windows use your theme's colours straight away, not after a restart.
 - **Themes In A Restore.** Restoring on a new computer now brings your themes too.
 - **What Backups Save.** They now include masks, LUTs, image slideshows and VLC playlists, and leave out your WebSocket password unless you choose to include logins.
 - **Settings Kept Safe.** If OBS closes part way through a save, StreamUP goes back to your last good settings instead of starting again.

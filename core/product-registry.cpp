@@ -193,6 +193,11 @@ oc::ProductStamp StampOf(obs_source_t *scene)
 	return p;
 }
 
+QString CategoryOfFile(const QString &path)
+{
+	return IdentityOf(path, ScenesInFile(path)).category;
+}
+
 void CacheIconFromFile(const QString &path)
 {
 	const oc::ProductStamp p = oc::ProductFromFile(path);

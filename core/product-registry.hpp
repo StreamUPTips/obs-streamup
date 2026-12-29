@@ -51,6 +51,10 @@ struct ProductEntry {
 // Returns who the scenes were stamped as (empty when nothing was).
 OverlayControls::ProductStamp StampFromFile(const QString &path);
 
+// The category of a .StreamUP file: its manifest's, else read from its file or
+// scene names. Empty when neither says.
+QString CategoryOfFile(const QString &path);
+
 // Copies the icon a .StreamUP file's manifest names into the icon cache.
 void CacheIconFromFile(const QString &path);
 

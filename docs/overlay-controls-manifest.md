@@ -232,6 +232,21 @@ exact minimum version, list it in `requires`:
 
 An older StreamUP plugin ignores `requires`.
 
+### Products that need Streamer.bot
+
+Streamer.bot is made for Windows. Say whether the product needs it, at the top
+level of `streamup_overlay`:
+
+```json
+"needs_streamerbot": true
+```
+
+On macOS and Linux, `true` stops the install and says why, and `false` installs
+without a word. With neither, an alert, widget or game asks first and everything
+else installs. Leave it `false` when Streamer.bot only adds extras. Holding Shift,
+or `force_load` over WebSocket, still installs it, for someone who runs
+Streamer.bot on another computer or through Wine. Windows ignores the mark.
+
 ## Folding rare controls
 
 Since 3.0 a control can carry `"advanced": true`. It still works the same, but

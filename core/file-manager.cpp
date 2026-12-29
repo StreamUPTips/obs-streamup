@@ -1161,7 +1161,7 @@ static void InstallChosenFile(const QString &fileName)
 void LoadStreamupFile(bool forceLoad)
 {
 	QString fileName =
-		QFileDialog::getOpenFileName(nullptr, QT_UTF8(obs_module_text("UI.Button.Load")), QString(), "StreamUP File (*.streamup)");
+		QFileDialog::getOpenFileName(nullptr, QT_UTF8(obs_module_text("UI.Button.Load")), QString(), "StreamUP File (*.streamup *.StreamUP *.STREAMUP)");
 	if (fileName.isEmpty())
 		return;
 	// Shift: no checks at all.

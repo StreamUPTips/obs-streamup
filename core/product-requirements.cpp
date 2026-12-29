@@ -1,11 +1,15 @@
 #include "product-requirements.hpp"
 #include "plugin-state.hpp"
+#include "product-registry.hpp"
+#include "../ui/ui-helpers.hpp"
 #include "path-utils.hpp"
 #include "string-utils.hpp"
 #include "version-utils.hpp"
 
 #include <streamup/debug-logger.hpp>
+#include <streamup/ui/dialogs.hpp>
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <obs.h>
 #include <util/bmem.h>
@@ -172,6 +176,24 @@ std::string InstalledVersion(const std::string &log, const std::string &searchSt
 	return pm::FindVersionInLog(log, searchString);
 }
 
+StreamerBot NeedsStreamerBot(const QJsonObject &manifest, const QString &path)
+{
+#ifdef _WIN32
+	(void)manifest;
+	(void)path;
+	return StreamerBot::No;
+#else
+	const QJsonValue mark = manifest.value("needs_streamerbot");
+	if (mark.isBool())
+		return mark.toBool() ? StreamerBot::Yes : StreamerBot::No;
+	// Files from before the mark: nearly every alert, widget and game runs on
+	// Streamer.bot. Transitions, effects and overlays don't.
+	const QString category = StreamUP::Products::CategoryOfFile(path);
+	return category == "alerts" || category == "widgets" || category == "games" ? StreamerBot::Maybe
+										       : StreamerBot::No;
+#endif
+}
+
 void AddMissing(Result &r, pm::PluginRow row)
 {
 	for (const pm::PluginRow &m : r.missing)
@@ -207,6 +229,8 @@ Result Check(const QString &path)
 	r.productName = manifest.value("product").toObject().value("name").toString(manifest.value("name").toString());
 	if (r.productName.isEmpty())
 		r.productName = QFileInfo(path).completeBaseName();
+
+	r.streamerBot = NeedsStreamerBot(manifest, path);
 
 	std::set<std::string> unregistered;
 	CollectTypes(root.value("sources"), r.usedTypes, unregistered);
@@ -337,6 +361,32 @@ Result Check(const QString &path)
 
 void ShowIssues(const Result &result, std::function<void()> continueCallback)
 {
+	if (result.streamerBot != StreamerBot::No) {
+		auto *mainWindow = static_cast<QWidget *>(obs_frontend_get_main_window());
+		// The span makes it rich text, as the name is escaped.
+		auto message = [&result](const char *key) {
+			return "<span>" + Text(key).arg(result.productName.toHtmlEscaped()) + "</span>";
+		};
+		QDialog *dlg = nullptr;
+		if (result.streamerBot == StreamerBot::Yes) {
+			dlg = StreamUP::UIStyles::info(mainWindow, Text("Requirements.StreamerBot.Title"),
+						       message("Requirements.StreamerBot.Needed"));
+		} else {
+			Result rest = result;
+			rest.streamerBot = StreamerBot::No;
+			dlg = StreamUP::UIStyles::confirm(mainWindow, Text("Requirements.StreamerBot.MaybeTitle"),
+							  message("Requirements.StreamerBot.Maybe"),
+							  Text("Requirements.StreamerBot.InstallAnyway"), "primary",
+							  [rest, continueCallback]() {
+								  if (!rest.ok())
+									  ShowIssues(rest, continueCallback);
+								  else if (continueCallback)
+									  continueCallback();
+							  });
+		}
+		StreamUP::UIHelpers::PlaceOverMainWindow(dlg);
+		return;
+	}
 	pm::PluginIssues issues;
 	issues.missing = result.missing;
 	issues.outdated = result.outdated;

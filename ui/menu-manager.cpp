@@ -102,7 +102,6 @@ void LoadMenuItems(QMenu* menu)
     action = menu->addAction(obs_module_text("Menu.MyProducts"));
     QObject::connect(action, &QAction::triggered, []() { StreamUP::MyProductsWindow::Show(); });
 
-#ifdef _WIN32
     action = menu->addAction(obs_module_text("Menu.Plugin.InstallProduct"));
     QObject::connect(action, &QAction::triggered, []() {
         // Hold Shift to skip the plugin check
@@ -127,7 +126,6 @@ void LoadMenuItems(QMenu* menu)
     QObject::connect(action, &QAction::triggered, []() {
         QDesktopServices::openUrl(QUrl("https://streamup.tips/"));
     });
-#endif
 
     menu->addSeparator();
 

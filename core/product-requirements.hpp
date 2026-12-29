@@ -22,6 +22,13 @@
 namespace StreamUP {
 namespace ProductRequirements {
 
+// Whether a file needs Streamer.bot, which is made for Windows. Always No there.
+enum class StreamerBot {
+	No,
+	Maybe, // an alert, widget or game from before files could say
+	Yes,   // the manifest has "needs_streamerbot": true
+};
+
 struct Result {
 	std::vector<PluginManager::PluginRow> missing;
 	std::vector<PluginManager::PluginRow> outdated;
@@ -30,7 +37,9 @@ struct Result {
 	QString productName;
 	bool readable = true;                 // false: the file could not be parsed
 	bool anyUnknown = false;              // a type no table entry knows
-	bool ok() const { return missing.empty() && outdated.empty() && disabled.empty(); }
+	StreamerBot streamerBot = StreamerBot::No;
+	bool pluginsOk() const { return missing.empty() && outdated.empty() && disabled.empty(); }
+	bool ok() const { return pluginsOk() && streamerBot == StreamerBot::No; }
 };
 
 // Reads the file and checks it against what OBS has loaded. UI thread or any
@@ -38,7 +47,8 @@ struct Result {
 Result Check(const QString &path);
 
 // Shows the issues window for a result. continueCallback (optional) gets a
-// Continue Anyway button. UI thread.
+// Continue Anyway button. A product that needs Streamer.bot, away from
+// Windows, is told so instead, and goes no further. UI thread.
 void ShowIssues(const Result &result, std::function<void()> continueCallback);
 
 // Picks the file's requirements, then either runs onReady straight away or
