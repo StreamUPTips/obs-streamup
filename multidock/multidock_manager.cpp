@@ -78,6 +78,12 @@ void MultiDockManager::OnFrontendEvent(enum obs_frontend_event event, void *priv
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
         manager->SaveAllMultiDocks();
         break;
+    case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+        // OBS has deleted the old profile's chat docks and made the new one's.
+        // Some arrive a little later, once the first has loaded its page.
+        QTimer::singleShot(0, manager, &MultiDockManager::RestoreRemadeDocks);
+        QTimer::singleShot(3000, manager, &MultiDockManager::RestoreRemadeDocks);
+        break;
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
         manager->EndLayoutHolds();
         // Retry failed restorations after all plugins have loaded. Docks that
@@ -91,6 +97,57 @@ void MultiDockManager::OnFrontendEvent(enum obs_frontend_event event, void *priv
     default:
         // Ignore other events
         break;
+    }
+}
+
+void MultiDockManager::RestoreRemadeDocks()
+{
+    QMainWindow* mainWindow = GetObsMainWindow();
+    if (!mainWindow) {
+        return;
+    }
+
+    for (MultiDockDock* multiDock : GetAllMultiDocks()) {
+        InnerDockHost* host = multiDock ? multiDock->GetInnerHost() : nullptr;
+        if (!host) {
+            continue;
+        }
+        // Also the ones that were not there at startup, such as the chat of a
+        // profile OBS did not start with.
+        const QStringList missing = host->GetMissingDockIds() + multiDock->GetUnresolvedDockIds();
+        if (missing.isEmpty()) {
+            continue;
+        }
+
+        QStringList addedNames;
+        for (QDockWidget* dock : FindAllObsDocks(mainWindow)) {
+            // Only loose ones: a dock in another MultiDock was put there.
+            const DockId dockId = GenerateDockId(dock);
+            if (dock->parent() == mainWindow && !IsMultiDockContainer(dock) && missing.contains(dockId)) {
+                host->AddDock(dock);
+                multiDock->MarkDockResolved(dockId);
+                addedNames.append(dock->objectName());
+            }
+        }
+        if (addedNames.isEmpty() || !host->GetMissingDockIds().isEmpty()) {
+            continue;
+        }
+
+        // Everything is back. The layout was saved just before the change.
+        QStringList capturedDockIds;
+        QByteArray layout;
+        bool locked = false;
+        if (!LoadMultiDockState(multiDock->GetId(), capturedDockIds, layout, locked)) {
+            continue;
+        }
+        const QStringList known = ExtractDockNamesFromLayout(layout);
+        bool all = true;
+        for (const QString& name : addedNames) {
+            all = all && known.contains(name);
+        }
+        if (all) {
+            host->RestoreLayout(layout);
+        }
     }
 }
 
@@ -233,10 +290,14 @@ void MultiDockManager::SetGlobalEnabled(bool enabled)
             // restores the user's existing multi-docks.
             s_instance->SaveAllMultiDocks();
             RememberOuterDocks(s_instance);
-            // Hand captured OBS docks back to the main window first, as at
-            // exit: removing a Multi-Dock deletes its children, and OBS still
-            // owns those docks. They are captured again when it comes back on.
-            s_instance->ReleaseAllCapturedDocks();
+            // Dock captured OBS docks back in the main window first: removing
+            // a Multi-Dock deletes its children, and OBS still owns those
+            // docks. They are captured again when it comes back on.
+            for (MultiDockDock* multiDock : s_instance->GetAllMultiDocks()) {
+                if (multiDock && multiDock->GetInnerHost()) {
+                    multiDock->GetInnerHost()->ReturnAllDocks();
+                }
+            }
             Shutdown();
         }
     }

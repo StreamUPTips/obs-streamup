@@ -117,6 +117,14 @@ StreamUPToolbar::StreamUPToolbar(QWidget *parent) : QToolBar(parent),
 	currentThemeIsDark = StreamUP::UIHelpers::IsOBSThemeDark();
 
 
+	// OBS sends no event when its settings are saved, and the replay buffer is
+	// switched on there. The focus moves when that window closes, so the button
+	// is checked again then.
+	connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this]() {
+		if (!m_shuttingDown)
+			updateButtonVisibility();
+	});
+
 	// Register for OBS frontend events to update button states
 	obs_frontend_add_event_callback(OnFrontendEvent, this);
 }
@@ -602,6 +610,7 @@ void StreamUPToolbar::updateAllButtons()
 		return;
 
 	// Use the new efficient batched update system
+	updateButtonVisibility();
 	updateButtonStatesEfficiently();
 
 	// Update non-state dependent buttons individually
@@ -645,6 +654,9 @@ void StreamUPToolbar::OnFrontendEvent(enum obs_frontend_event event, void *data)
 		// The other plugins are about to go, so stop asking them anything.
 		toolbar->m_shuttingDown = true;
 		toolbar->m_pluginShortcutTimer->stop();
+		// Closing OBS keeps the changes, as Done would.
+		if (toolbar->editModeActive)
+			toolbar->toolbarConfig.saveToSettings();
 		break;
 
 	case OBS_FRONTEND_EVENT_THEME_CHANGED:
@@ -702,14 +714,12 @@ void StreamUPToolbar::scheduleUpdate()
 
 void StreamUPToolbar::processBatchedUpdates()
 {
-	if (editModeActive)
-		return;
-
-	if (!m_updatesPending) {
-		return;
-	}
-
+	// Cleared first: left set, no later update would ever be scheduled.
+	const bool pending = m_updatesPending;
 	m_updatesPending = false;
+	if (editModeActive || !pending)
+		return;
+
 	updateButtonStatesEfficiently();
 }
 
@@ -1178,6 +1188,13 @@ StreamUP::SettingsManager::ToolbarAlignment StreamUPToolbar::currentAlignment() 
 
 void StreamUPToolbar::refreshAlignment()
 {
+	// The live run is not on the bar while it is being edited.
+	if (editModeActive) {
+		if (editor)
+			editor->setAlignment(currentAlignment());
+		return;
+	}
+
 	// Alignment is expressed purely as stretch items around the button run, so
 	// a full rebuild is the cheapest correct way to re-apply it.
 	refreshFromConfiguration();

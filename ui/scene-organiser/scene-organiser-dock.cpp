@@ -1,5 +1,6 @@
 #include "scene-organiser-dock.hpp"
 #include "scene-canvas.hpp"
+#include "scene-organiser-collection-data.hpp"
 #include <streamup/ui/dialogs.hpp>
 #include <streamup/ui/color-picker.hpp>
 #include <streamup/ui/window-chrome.hpp>
@@ -651,7 +652,6 @@ SceneOrganiserDock::SceneOrganiserDock(CanvasType canvasType, QWidget *parent)
     , m_backgroundLockAction(nullptr)
     , m_saveTimer(new QTimer(this))
     , m_copyFiltersSource(nullptr)
-    , m_currentContextItem(nullptr)
     , m_isLocked(false)
     , m_initialLoadComplete(false)
     , m_allExpanded(false)
@@ -1119,8 +1119,8 @@ void SceneOrganiserDock::setupContextMenu()
 {
     // Folder context menu
     m_folderContextMenu = new QMenu(this);
-    QAction *renameFolderAction = m_folderContextMenu->addAction(obs_module_text("SceneOrganiser.Action.RenameFolder"), this, &SceneOrganiserDock::onRenameFolderClicked);
-    renameFolderAction->setShortcut(QKeySequence(Qt::Key_F2));
+    m_renameFolderAction = m_folderContextMenu->addAction(obs_module_text("SceneOrganiser.Action.RenameFolder"), this, &SceneOrganiserDock::onRenameFolderClicked);
+    m_renameFolderAction->setShortcut(QKeySequence(Qt::Key_F2));
 
     m_deleteFolderAction = m_folderContextMenu->addAction(obs_module_text("SceneOrganiser.Action.DeleteFolder"), [this]() {
         // Implement delete folder functionality
@@ -1129,12 +1129,7 @@ void SceneOrganiserDock::setupContextMenu()
             QModelIndex sourceIndex = m_proxyModel->mapToSource(selectedIndexes.first());
             auto item = m_model->itemFromIndex(sourceIndex);
             if (item && item->type() == SceneFolderItem::UserType + 1) {
-                // Move children to root before deleting folder
-                while (item->hasChildren()) {
-                    auto child = item->takeChild(0);
-                    m_model->invisibleRootItem()->appendRow(child);
-                }
-                m_model->removeRow(item->row(), item->parent() ? item->parent()->index() : QModelIndex());
+                m_model->removeFolderKeepingContents(item);
                 m_model->allowFolderLoss(); // deleting the last folder is allowed to leave none
                 SaveConfiguration(); // Immediate save on folder deletion
             }
@@ -1220,14 +1215,14 @@ void SceneOrganiserDock::setupContextMenu()
     m_customiseOverlaySeparator = m_sceneContextMenu->addSeparator();
 
     // Main actions
-    QAction *renameSceneAction = m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Rename"), -1), this, &SceneOrganiserDock::onRenameSceneClicked);
-    renameSceneAction->setShortcut(QKeySequence(Qt::Key_F2));
+    m_renameSceneAction = m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Rename"), -1), this, &SceneOrganiserDock::onRenameSceneClicked);
+    m_renameSceneAction->setShortcut(QKeySequence(Qt::Key_F2));
     m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Duplicate"), -1), this, &SceneOrganiserDock::onDuplicateSceneClicked);
 
     // Filter actions
     m_sceneContextMenu->addSeparator();
-    m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Copy.Filters"), -1), this, &SceneOrganiserDock::onCopyFiltersClicked);
-    m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Paste.Filters"), -1), this, &SceneOrganiserDock::onPasteFiltersClicked);
+    m_copyFiltersAction = m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Copy.Filters"), -1), this, &SceneOrganiserDock::onCopyFiltersClicked);
+    m_pasteFiltersAction = m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Paste.Filters"), -1), this, &SceneOrganiserDock::onPasteFiltersClicked);
 
     // Delete action
     m_sceneContextMenu->addSeparator();
@@ -1259,7 +1254,11 @@ void SceneOrganiserDock::setupContextMenu()
     m_sceneProjectorMenu = new QMenu(QString::fromUtf8(obs_frontend_get_locale_string("Projector.Open.Scene"), -1), this);
     // We'll populate projector options dynamically when the menu is shown
     m_sceneProjectorMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("Projector.Window"), -1), this, &SceneOrganiserDock::onOpenProjectorWindowClicked);
-    m_sceneContextMenu->addMenu(m_sceneProjectorMenu);
+    // Main canvas only: OBS opens projectors by scene name and only looks on the
+    // main canvas, so a vertical scene got nothing, or the wrong scene.
+    if (m_canvasType == CanvasType::Normal) {
+        m_sceneContextMenu->addMenu(m_sceneProjectorMenu);
+    }
 
     // Transition override, matching the scene list in OBS itself. Main canvas
     // only: the vertical canvas runs its scene switches through Aitum's own
@@ -1285,7 +1284,7 @@ void SceneOrganiserDock::setupContextMenu()
 
     // Show in multiview toggle
     m_sceneContextMenu->addSeparator();
-    m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("ShowInMultiview"), -1), this, &SceneOrganiserDock::onShowInMultiviewClicked);
+    m_multiviewAction = m_sceneContextMenu->addAction(QString::fromUtf8(obs_frontend_get_locale_string("ShowInMultiview"), -1), this, &SceneOrganiserDock::onShowInMultiviewClicked);
 
     // Custom actions
     m_sceneContextMenu->addSeparator();
@@ -1413,6 +1412,8 @@ void SceneOrganiserDock::watchVerticalCurrentScene()
         if (!m_initialLoadComplete)
             return;
 
+        followCurrentCanvas();
+
         QString name;
         if (obs_source_t *current = Canvas::GetCurrentScene(m_canvasType)) {
             name = QString::fromUtf8(obs_source_get_name(current));
@@ -1474,6 +1475,28 @@ void SceneOrganiserDock::disconnectCanvasSignals()
     m_weakCanvas = nullptr;
 }
 
+void SceneOrganiserDock::followCurrentCanvas()
+{
+    if (m_canvasType != CanvasType::Vertical)
+        return;
+
+    obs_canvas_t *current = Canvas::Acquire(m_canvasType);
+    if (!current)
+        return;
+
+    obs_canvas_t *connected = m_weakCanvas ? obs_weak_canvas_get_canvas(m_weakCanvas) : nullptr;
+    const bool same = (connected == current);
+    if (connected)
+        obs_canvas_release(connected);
+    obs_canvas_release(current);
+    if (same)
+        return;
+
+    disconnectCanvasSignals();
+    connectCanvasSignals();
+    queueSceneListRefresh();
+}
+
 // Signal callbacks arrive on OBS threads, never the UI thread, so every one of
 // these hops to the dock's thread before touching the model or widgets.
 void SceneOrganiserDock::OnCanvasSourceAdded(void *data, calldata_t *)
@@ -1499,9 +1522,20 @@ void SceneOrganiserDock::OnSourceRenamed(void *data, calldata_t *cd)
         return;
     }
 
+    // Every source in OBS comes through here, and other canvases can have a
+    // scene of the same name. Vertical scenes have their own signal, below.
+    auto *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
+    if (dock->m_canvasType == CanvasType::Normal && Canvas::SceneBelongsTo(CanvasType::Normal, source)) {
+        dock->followSceneRename(cd);
+    }
+}
+
+void SceneOrganiserDock::followSceneRename(calldata_t *cd)
+{
+    auto *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
     const char *prevName = calldata_string(cd, "prev_name");
     const char *newName = calldata_string(cd, "new_name");
-    if (!prevName || !newName || strcmp(prevName, newName) == 0) {
+    if (!source || !obs_scene_from_source(source) || !prevName || !newName || strcmp(prevName, newName) == 0) {
         return;
     }
 
@@ -1509,8 +1543,10 @@ void SceneOrganiserDock::OnSourceRenamed(void *data, calldata_t *cd)
     const QString newNameCopy = QString::fromUtf8(newName);
 
     // The signal arrives on OBS' thread; everything this touches is Qt state.
-    QMetaObject::invokeMethod(dock, [dock, oldNameCopy, newNameCopy]() {
-        dock->renameStoredScene(oldNameCopy, newNameCopy);
+    QMetaObject::invokeMethod(this, [this, oldNameCopy, newNameCopy]() {
+        renameStoredScene(oldNameCopy, newNameCopy);
+        // OBS sends no scene list event for a rename.
+        queueSceneListRefresh();
     }, Qt::QueuedConnection);
 }
 
@@ -1581,12 +1617,9 @@ void SceneOrganiserDock::renameStoredScene(const QString &oldName, const QString
             .constData());
 }
 
-void SceneOrganiserDock::OnCanvasSourceRenamed(void *data, calldata_t *)
+void SceneOrganiserDock::OnCanvasSourceRenamed(void *data, calldata_t *cd)
 {
-    auto *dock = static_cast<SceneOrganiserDock *>(data);
-    QMetaObject::invokeMethod(dock, [dock]() {
-        dock->queueSceneListRefresh();
-    }, Qt::QueuedConnection);
+    static_cast<SceneOrganiserDock *>(data)->followSceneRename(cd);
 }
 
 void SceneOrganiserDock::OnCanvasChannelChanged(void *data, calldata_t *)
@@ -1648,6 +1681,8 @@ void SceneOrganiserDock::refreshSceneList()
     updateHiddenScenesStyling();
     applySceneVisibility();
     updateExpandCollapseButtonState();
+    // The tabs only list scenes that are in the tree.
+    refreshQuickList();
 }
 
 void SceneOrganiserDock::applySortingIfEnabled()
@@ -2001,9 +2036,6 @@ void SceneOrganiserDock::onItemClicked(const QModelIndex &index)
         return;
     }
 
-    // Get current settings for later use
-    StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
-
     // With extended selection a ctrl/shift click is part of building a multi-item
     // selection, not a request to go live. Switching on those would take the
     // stream somewhere the user never asked for, so only a click that leaves a
@@ -2013,35 +2045,8 @@ void SceneOrganiserDock::onItemClicked(const QModelIndex &index)
         return;
     }
 
-    // Check if studio mode is active - it overrides normal click behavior
-    if (studioModeFor(m_canvasType) && item->type() == SceneTreeItem::UserType + 2) {
-        // Check if preview switching is disabled in studio mode
-        if (settings.sceneOrganiserDisablePreviewSwitchingInStudioMode) {
-            // Preview switching is disabled in studio mode, do nothing
-            StreamUP::DebugLogger::LogDebug("SceneOrganiser", "StudioMode",
-                QString("Single-click: Preview switching disabled in studio mode").toUtf8().constData());
-        } else {
-            // Studio mode: single-click always sets preview scene
-            obs_source_t *source = Canvas::FindScene(m_canvasType, item->text().toUtf8().constData());
-            if (source) {
-                obs_frontend_set_current_preview_scene(source);
-                StreamUP::DebugLogger::LogDebug("SceneOrganiser", "StudioMode",
-                    QString("Single-click: Set preview scene to '%1'").arg(item->text()).toUtf8().constData());
-                obs_source_release(source);
-            }
-        }
-    } else {
-        // Normal mode: use settings to determine behavior
-        // Handle single-click scene switching if enabled
-        if (settings.sceneOrganiserSwitchMode == StreamUP::SettingsManager::SceneSwitchMode::SingleClick &&
-            item->type() == SceneTreeItem::UserType + 2) {
-            // Switch to scene on single-click
-            obs_source_t *source = Canvas::FindScene(m_canvasType, item->text().toUtf8().constData());
-            if (source) {
-                Canvas::SetCurrentScene(m_canvasType, source);
-                obs_source_release(source);
-            }
-        }
+    if (item->type() == SceneTreeItem::UserType + 2) {
+        handleSceneClick(item->text());
     }
 
     // Rename is intentionally NOT triggered by left-click. It was previously
@@ -2058,8 +2063,48 @@ void SceneOrganiserDock::onItemDoubleClicked(const QModelIndex &index)
         return;
     }
 
+    handleSceneDoubleClick(item->text());
+}
+
+void SceneOrganiserDock::handleSceneClick(const QString &sceneName)
+{
+    const StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
+
+    // Check if studio mode is active - it overrides normal click behavior
+    if (studioModeFor(m_canvasType)) {
+        // Check if preview switching is disabled in studio mode
+        if (settings.sceneOrganiserDisablePreviewSwitchingInStudioMode) {
+            // Preview switching is disabled in studio mode, do nothing
+            StreamUP::DebugLogger::LogDebug("SceneOrganiser", "StudioMode",
+                QString("Single-click: Preview switching disabled in studio mode").toUtf8().constData());
+        } else {
+            // Studio mode: single-click always sets preview scene
+            obs_source_t *source = Canvas::FindScene(m_canvasType, sceneName.toUtf8().constData());
+            if (source) {
+                obs_frontend_set_current_preview_scene(source);
+                StreamUP::DebugLogger::LogDebug("SceneOrganiser", "StudioMode",
+                    QString("Single-click: Set preview scene to '%1'").arg(sceneName).toUtf8().constData());
+                obs_source_release(source);
+            }
+        }
+    } else {
+        // Normal mode: use settings to determine behavior
+        // Handle single-click scene switching if enabled
+        if (settings.sceneOrganiserSwitchMode == StreamUP::SettingsManager::SceneSwitchMode::SingleClick) {
+            // Switch to scene on single-click
+            obs_source_t *source = Canvas::FindScene(m_canvasType, sceneName.toUtf8().constData());
+            if (source) {
+                Canvas::SetCurrentScene(m_canvasType, source);
+                obs_source_release(source);
+            }
+        }
+    }
+}
+
+void SceneOrganiserDock::handleSceneDoubleClick(const QString &sceneName)
+{
     // Check if studio mode is active - it overrides normal double-click behavior
-    if (studioModeFor(m_canvasType) && item->type() == SceneTreeItem::UserType + 2) {
+    if (studioModeFor(m_canvasType)) {
         // Check if scene switching is disabled in studio mode
         StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
         if (settings.sceneOrganiserDisableTransitionInStudioMode) {
@@ -2068,13 +2113,13 @@ void SceneOrganiserDock::onItemDoubleClicked(const QModelIndex &index)
                 QString("Double-click: Transition disabled in studio mode").toUtf8().constData());
         } else {
             // Studio mode: double-click transitions preview to program (goes live)
-            obs_source_t *source = Canvas::FindScene(m_canvasType, item->text().toUtf8().constData());
+            obs_source_t *source = Canvas::FindScene(m_canvasType, sceneName.toUtf8().constData());
             if (source) {
                 // First set as preview, then trigger transition
                 obs_frontend_set_current_preview_scene(source);
                 obs_frontend_preview_program_trigger_transition();
                 StreamUP::DebugLogger::LogDebug("SceneOrganiser", "StudioMode",
-                    QString("Double-click: Transitioned scene '%1' to program").arg(item->text()).toUtf8().constData());
+                    QString("Double-click: Transitioned scene '%1' to program").arg(sceneName).toUtf8().constData());
                 obs_source_release(source);
             }
         }
@@ -2085,7 +2130,7 @@ void SceneOrganiserDock::onItemDoubleClicked(const QModelIndex &index)
         // Only switch to scene on double-click if double-click mode is enabled
         if (settings.sceneOrganiserSwitchMode == StreamUP::SettingsManager::SceneSwitchMode::DoubleClick) {
             // Switch to scene on double-click
-            obs_source_t *source = Canvas::FindScene(m_canvasType, item->text().toUtf8().constData());
+            obs_source_t *source = Canvas::FindScene(m_canvasType, sceneName.toUtf8().constData());
             if (source) {
                 Canvas::SetCurrentScene(m_canvasType, source);
                 obs_source_release(source);
@@ -2170,18 +2215,11 @@ void SceneOrganiserDock::showSceneContextMenu(const QPoint &pos, const QModelInd
     // Linked scenes follows the same rule
     populateLinkedScenesMenu(source);
 
-    // Enable/disable "Paste Filters" based on whether we have copied filters
-    QList<QAction*> actions = m_sceneContextMenu->actions();
-    for (QAction *action : actions) {
-        QString actionText = action->text();
-        if (actionText.contains("Paste") && actionText.contains("Filter")) {
-            action->setEnabled(m_copyFiltersSource && !obs_weak_source_expired(m_copyFiltersSource));
-        }
-        else if (actionText.contains("Copy") && actionText.contains("Filter")) {
-            // Enable "Copy Filters" only if the scene has filters
-            action->setEnabled(source && obs_source_filter_count(source) > 0);
-        }
-    }
+    // Paste needs something copied, copy needs a scene with filters on it.
+    if (m_pasteFiltersAction)
+        m_pasteFiltersAction->setEnabled(m_copyFiltersSource && !obs_weak_source_expired(m_copyFiltersSource));
+    if (m_copyFiltersAction)
+        m_copyFiltersAction->setEnabled(source && obs_source_filter_count(source) > 0);
 
     // Update "Show in Multiview" checkable state
     if (source) {
@@ -2189,12 +2227,9 @@ void SceneOrganiserDock::showSceneContextMenu(const QPoint &pos, const QModelInd
         obs_data_set_default_bool(privateSettings, "show_in_multiview", true);
         bool showInMultiview = obs_data_get_bool(privateSettings, "show_in_multiview");
 
-        for (QAction *action : actions) {
-            if (action->text().contains("Multiview")) {
-                action->setCheckable(true);
-                action->setChecked(showInMultiview);
-                break;
-            }
+        if (m_multiviewAction) {
+            m_multiviewAction->setCheckable(true);
+            m_multiviewAction->setChecked(showInMultiview);
         }
 
         obs_data_release(privateSettings);
@@ -2227,17 +2262,16 @@ void SceneOrganiserDock::onAddFolderClicked()
     }
 
 
-    const QString layoutBefore = captureLayout();
-
     QPointer<SceneOrganiserDock> self(this);
     su::prompt(this,
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.AddFolder.Title")),
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.AddFolder.Text")),
         QString(),
-        [self, layoutBefore](const QString &folderName) {
+        [self](const QString &folderName) {
             if (!self) return;
-            if (folderName.isEmpty()) return;
-            auto folderItem = self->m_model->createFolderItem(folderName);
+            auto folderItem = self->m_model->createFolderItem(folderName.trimmed());
+            if (!folderItem) return;
+            const QString layoutBefore = self->captureLayout();
             self->m_model->invisibleRootItem()->appendRow(folderItem);
             self->m_treeView->expand(folderItem->index());
             self->applySortingIfEnabled();
@@ -2256,8 +2290,9 @@ void SceneOrganiserDock::onCreateSceneClicked()
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.CreateScene.Title")),
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.CreateScene.Text")),
         QString(),
-        [self](const QString &sceneName) {
+        [self](const QString &enteredName) {
             if (!self) return;
+            const QString sceneName = enteredName.trimmed();
             if (sceneName.isEmpty()) return;
 
             // Create a new scene in OBS
@@ -2286,6 +2321,27 @@ void SceneOrganiserDock::onCreateSceneClicked()
         });
 }
 
+bool SceneOrganiserDock::refuseLastSceneRemoval(const QStringList &sceneNames)
+{
+    if (sceneNames.isEmpty()) return false;
+
+    bool anyLeft = false;
+    std::vector<obs_source_t *> scenes = Canvas::GetScenes(m_canvasType);
+    for (obs_source_t *source : scenes) {
+        if (obs_scene_from_source(source) && !sceneNames.contains(QString::fromUtf8(obs_source_get_name(source)))) {
+            anyLeft = true;
+            break;
+        }
+    }
+    Canvas::ReleaseScenes(scenes);
+    if (anyLeft) return false;
+
+    su::info(this,
+        QString::fromUtf8(obs_frontend_get_locale_string("FinalScene.Title"), -1),
+        QString::fromUtf8(obs_frontend_get_locale_string("FinalScene.Text"), -1));
+    return true;
+}
+
 void SceneOrganiserDock::onRemoveClicked()
 {
     // On a tab, remove means 'take out of this tab', never 'delete the scene
@@ -2298,6 +2354,8 @@ void SceneOrganiserDock::onRemoveClicked()
         return;
     }
 
+    // The delete key reaches here even when the lock has the button greyed out.
+    if (m_isLocked) return;
 
     // Extended selection means this can be a batch. Everything is resolved by
     // NAME up front and re-resolved at accept-time, because the confirm dialog
@@ -2319,6 +2377,7 @@ void SceneOrganiserDock::onRemoveClicked()
 
     const int total = sceneNames.size() + folderNames.size();
     if (total == 0) return;
+    if (refuseLastSceneRemoval(sceneNames)) return;
 
     // One item keeps the original wording ("scene 'Intro'"); a batch names the
     // count instead, since listing forty scenes in a dialog helps nobody.
@@ -2340,6 +2399,8 @@ void SceneOrganiserDock::onRemoveClicked()
         "danger",
         [self, sceneNames, folderNames]() {
             if (!self) return;
+            // Checked again: scenes can go while the dialog is open.
+            if (self->refuseLastSceneRemoval(sceneNames)) return;
 
             self->m_treeView->selectionModel()->clearSelection();
 
@@ -2374,9 +2435,7 @@ void SceneOrganiserDock::onRemoveClicked()
 
             for (const QString &folderName : folderNames) {
                 if (QStandardItem *item = self->m_model->findFolderItemByName(folderName)) {
-                    QStandardItem *parent = item->parent();
-                    if (!parent) parent = self->m_model->invisibleRootItem();
-                    parent->removeRow(item->row());
+                    self->m_model->removeFolderKeepingContents(item);
                 }
             }
 
@@ -2721,9 +2780,9 @@ void SceneOrganiserDock::applyIconSpec(const QString &spec)
     }
 
     if (m_currentContextItem->type() == SceneFolderItem::UserType + 1) {
-        static_cast<SceneFolderItem*>(m_currentContextItem)->updateIcon();
+        static_cast<SceneFolderItem *>(m_currentContextItem.get())->updateIcon();
     } else if (m_currentContextItem->type() == SceneTreeItem::UserType + 2) {
-        static_cast<SceneTreeItem*>(m_currentContextItem)->updateIcon();
+        static_cast<SceneTreeItem *>(m_currentContextItem.get())->updateIcon();
     }
 
     forceTreeViewRepaint();
@@ -2795,9 +2854,9 @@ void SceneOrganiserDock::applyIconColor(const QColor &color)
     }
 
     if (m_currentContextItem->type() == SceneFolderItem::UserType + 1) {
-        static_cast<SceneFolderItem *>(m_currentContextItem)->updateIcon();
+        static_cast<SceneFolderItem *>(m_currentContextItem.get())->updateIcon();
     } else if (m_currentContextItem->type() == SceneTreeItem::UserType + 2) {
-        static_cast<SceneTreeItem *>(m_currentContextItem)->updateIcon();
+        static_cast<SceneTreeItem *>(m_currentContextItem.get())->updateIcon();
     }
 
     forceTreeViewRepaint();
@@ -3333,8 +3392,6 @@ void SceneOrganiserDock::applyPresetColor(int presetIndex)
 
 void SceneOrganiserDock::onSetCustomColorClicked()
 {
-    const QString layoutBefore = captureLayout();
-
     if (!m_currentContextItem) {
         return;
     }
@@ -3362,14 +3419,15 @@ void SceneOrganiserDock::onSetCustomColorClicked()
     QObject::connect(cancel, &QPushButton::clicked, sh.dialog, &QDialog::close);
 
     QPointer<SceneOrganiserDock> self(this);
-    QObject::connect(ok, &QPushButton::clicked, sh.dialog, [self, cp, dlg = sh.dialog, layoutBefore]() {
+    QObject::connect(ok, &QPushButton::clicked, sh.dialog, [self, cp, dlg = sh.dialog]() {
         if (self) {
-            // Re-read the context item the menu was opened on (same member the
-            // synchronous code used). Guard against it having been cleared.
+            // Null when the row has gone since the menu was opened on it.
             QStandardItem *item = self->m_currentContextItem;
             if (item) {
                 QColor selectedColor = cp->color();
                 if (selectedColor.isValid()) {
+                    const QString layoutBefore = self->captureLayout();
+
                     // Store the color in the item
                     item->setData(selectedColor, Qt::UserRole + 1);
 
@@ -3721,6 +3779,12 @@ void SceneOrganiserDock::updateUIEnabledState()
     }
 
     // Control individual destructive context menu actions
+    if (m_renameFolderAction) {
+        m_renameFolderAction->setEnabled(unlocked);
+    }
+    if (m_renameSceneAction) {
+        m_renameSceneAction->setEnabled(unlocked);
+    }
     if (m_deleteFolderAction) {
         m_deleteFolderAction->setEnabled(unlocked);
     }
@@ -3874,9 +3938,11 @@ void SceneOrganiserDock::updateActiveSceneHighlight()
 
         // noteRecentScene only rebuilds when the order actually changes, but the
         // programme marker moves whenever the live scene does - including
-        // back to one already at the top of the list.
+        // back to one already at the top of the list. Only the marker is
+        // touched: a preview change lands here too, between the two clicks of a
+        // double click, and rebuilding the rows would lose the second one.
         if (m_currentKind != QuickTabKind::Scenes) {
-            refreshQuickList();
+            updateQuickTreeLiveMarker(current_scene_name);
         }
     }
 
@@ -3988,6 +4054,15 @@ void SceneOrganiserDock::selectSceneByName(const QString &sceneName)
 void SceneOrganiserDock::triggerActivateSelectedScene()
 {
     if (!m_model || !m_treeView || !m_proxyModel) {
+        return;
+    }
+
+    // The tabs share this key, but have a selection of their own.
+    if (m_currentKind != QuickTabKind::Scenes) {
+        const QString sceneName = selectedSceneOnCurrentTab();
+        if (!sceneName.isEmpty()) {
+            activateSceneItem(m_model->findSceneItemByName(sceneName));
+        }
         return;
     }
 
@@ -4244,9 +4319,12 @@ void SceneOrganiserDock::onFrontendEvent(enum obs_frontend_event event, void *pr
         }
         // Disable saves during collection switch to prevent race conditions
         dock->m_initialLoadComplete = false;
+        // An open dialog must not act on a row of the next collection.
+        dock->m_currentContextItem = nullptr;
         break;
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
         QTimer::singleShot(100, dock, [dock]() {
+            dock->followCurrentCanvas();
             dock->LoadConfiguration();
             dock->m_model->loadSceneTree();
             dock->refreshSceneList();
@@ -4261,6 +4339,8 @@ void SceneOrganiserDock::onFrontendEvent(enum obs_frontend_event event, void *pr
                 }
                 // Re-enable saves after collection load completes
                 dock->m_initialLoadComplete = true;
+                // The open tab was filled before this collection's scenes were.
+                dock->rebuildTabBar();
                 StreamUP::DebugLogger::LogDebug("SceneOrganiser", "CollectionChange",
                     "Scene collection load complete - saves now enabled");
             });
@@ -4358,7 +4438,7 @@ void SceneOrganiserDock::SaveConfiguration()
     }
 
     // Save lock state per scene collection
-    QString lockStateFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_lock_state.txt";
+    QString lockStateFile = CollectionData::SettingsFilePath(configDir, m_configKey, sceneCollectionName, "lock_state.txt");
     QFile file(lockStateFile);
     if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         QTextStream out(&file);
@@ -4367,7 +4447,7 @@ void SceneOrganiserDock::SaveConfiguration()
     }
 
     // Save hidden scenes per scene collection
-    QString hiddenScenesFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_hidden_scenes.txt";
+    QString hiddenScenesFile = CollectionData::SettingsFilePath(configDir, m_configKey, sceneCollectionName, "hidden_scenes.txt");
     QFile hiddenFile(hiddenScenesFile);
     if (hiddenFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
         QTextStream out(&hiddenFile);
@@ -4411,7 +4491,7 @@ void SceneOrganiserDock::LoadConfiguration()
     bfree(scene_collection);
 
     // Load lock state per scene collection
-    QString lockStateFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_lock_state.txt";
+    QString lockStateFile = CollectionData::ExistingSettingsFilePath(configDir, m_configKey, sceneCollectionName, "lock_state.txt");
     QFile file(lockStateFile);
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QTextStream in(&file);
@@ -4428,8 +4508,10 @@ void SceneOrganiserDock::LoadConfiguration()
     rebuildTabBar();
     updateControlsForTab();
 
-    // Load hidden scenes per scene collection
-    QString hiddenScenesFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_hidden_scenes.txt";
+    // Load hidden scenes per scene collection. An empty or missing file means
+    // none, never whatever the last collection had.
+    m_hiddenScenes.clear();
+    QString hiddenScenesFile = CollectionData::ExistingSettingsFilePath(configDir, m_configKey, sceneCollectionName, "hidden_scenes.txt");
     QFile hiddenFile(hiddenScenesFile);
     if (hiddenFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QTextStream in(&hiddenFile);
@@ -4446,9 +4528,6 @@ void SceneOrganiserDock::LoadConfiguration()
             });
         }
         hiddenFile.close();
-    } else {
-        // Clear hidden scenes if no saved state for this collection
-        m_hiddenScenes.clear();
     }
 
     // Check if we need to prompt for migration
@@ -4733,7 +4812,7 @@ void SceneOrganiserDock::saveFolderExpansionState()
     }
 
     // Save to file
-    QString expansionFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_expansion_state.txt";
+    QString expansionFile = CollectionData::SettingsFilePath(configDir, m_configKey, sceneCollectionName, "expansion_state.txt");
     QFile file(expansionFile);
     if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         QTextStream out(&file);
@@ -4764,7 +4843,7 @@ void SceneOrganiserDock::restoreFolderExpansionState()
     bfree(scene_collection);
 
     // Load from file
-    QString expansionFile = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_expansion_state.txt";
+    QString expansionFile = CollectionData::ExistingSettingsFilePath(configDir, m_configKey, sceneCollectionName, "expansion_state.txt");
     QFile file(expansionFile);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return; // No saved state, nothing to restore
@@ -4820,6 +4899,9 @@ void SceneOrganiserDock::restoreFolderExpansionState()
 // Public methods for keyboard shortcuts
 void SceneOrganiserDock::triggerRename()
 {
+    // The tabs share this key, but it renames what is selected in the tree.
+    if (m_isLocked || m_currentKind != QuickTabKind::Scenes) return;
+
     QModelIndexList selected = m_treeView->selectionModel()->selectedIndexes();
     if (!selected.isEmpty()) {
         QModelIndex proxyIndex = selected.first();
@@ -4885,7 +4967,12 @@ void SceneOrganiserDock::onDuplicateSceneClicked()
                 obs_canvas_release(canvas);
             }
         }
-        Canvas::SetCurrentScene(m_canvasType, newSource);
+        // In studio mode the copy only goes to preview, never straight to air.
+        if (studioModeFor(m_canvasType)) {
+            obs_frontend_set_current_preview_scene(newSource);
+        } else {
+            Canvas::SetCurrentScene(m_canvasType, newSource);
+        }
 
         StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Scene Duplication",
             QString("Duplicated scene '%1' to '%2'").arg(currentSceneName, newName).toUtf8().constData());
@@ -4905,6 +4992,7 @@ void SceneOrganiserDock::onDeleteSceneClicked()
     // The confirm dialog is modeless; don't hold the source ref across it.
     // Re-acquire by name inside the accept callback instead.
     obs_source_release(source);
+    if (refuseLastSceneRemoval({sceneName})) return;
 
     QPointer<SceneOrganiserDock> self(this);
     su::confirm(this,
@@ -4913,7 +5001,7 @@ void SceneOrganiserDock::onDeleteSceneClicked()
         QString::fromUtf8(obs_frontend_get_locale_string("ConfirmRemove.Title"), -1),
         "danger",
         [self, sceneName]() {
-            if (!self) return;
+            if (!self || self->refuseLastSceneRemoval({sceneName})) return;
             obs_source_t *source = Canvas::FindScene(self->GetCanvasType(), sceneName.toUtf8().constData());
             if (!source) return;
             obs_source_remove(source);
@@ -5501,6 +5589,26 @@ void SceneOrganiserDock::populateProjectorMenu()
 // SceneTreeModel Implementation
 //==============================================================================
 
+ContextItem &ContextItem::operator=(QStandardItem *item)
+{
+    m_model = item ? qobject_cast<SceneTreeModel *>(item->model()) : nullptr;
+    m_index = item ? QPersistentModelIndex(item->index()) : QPersistentModelIndex();
+    m_name = item ? item->text() : QString();
+    m_type = item ? item->type() : 0;
+    return *this;
+}
+
+QStandardItem *ContextItem::get() const
+{
+    if (!m_model) {
+        return nullptr;
+    }
+    if (m_index.isValid()) {
+        return m_model->itemFromIndex(m_index);
+    }
+    return m_model->findItemByName(m_name, m_type, nullptr);
+}
+
 SceneTreeModel::SceneTreeModel(CanvasType canvasType, QObject *parent)
     : QStandardItemModel(parent)
     , m_canvasType(canvasType)
@@ -5561,11 +5669,33 @@ bool SceneTreeModel::setData(const QModelIndex &index, const QVariant &value, in
         // Scene item - rename in OBS
         obs_source_t *source = Canvas::FindScene(m_canvasType, oldName.toUtf8().constData());
         if (source) {
-            obs_source_set_name(source, newName.toUtf8().constData());
-            obs_source_release(source);
+            // Refuse a name that is taken, as OBS does. libobs would quietly
+            // add a number to it and the row would not match its scene.
+            const QByteArray newNameUtf8 = newName.toUtf8();
+            obs_source_t *existing = nullptr;
+            if (m_canvasType == CanvasType::Normal) {
+                existing = obs_get_source_by_name(newNameUtf8.constData());
+            } else if (obs_canvas_t *canvas = Canvas::Acquire(m_canvasType)) {
+                existing = obs_canvas_get_source_by_name(canvas, newNameUtf8.constData());
+                obs_canvas_release(canvas);
+            }
+            if (existing) {
+                obs_source_release(existing);
+                obs_source_release(source);
+                // Queued, so the inline editor has closed first.
+                QTimer::singleShot(0, this, [this]() {
+                    su::info(qobject_cast<QWidget *>(QObject::parent()),
+                             QString::fromUtf8(obs_frontend_get_locale_string("NameExists.Title"), -1),
+                             QString::fromUtf8(obs_frontend_get_locale_string("NameExists.Text"), -1));
+                });
+                return false;
+            }
+
+            obs_source_set_name(source, newNameUtf8.constData());
 
             // Update the item text
-            item->setText(newName);
+            item->setText(QString::fromUtf8(obs_source_get_name(source)));
+            obs_source_release(source);
 
             StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Inline Rename",
                 QString("Renamed scene from '%1' to '%2'").arg(oldName, newName).toUtf8().constData());
@@ -5997,6 +6127,20 @@ QStandardItem *SceneTreeModel::findFolderItemByName(const QString &name)
     return findItemByName(name, SceneFolderItem::UserType + 1, nullptr);
 }
 
+void SceneTreeModel::removeFolderKeepingContents(QStandardItem *folder)
+{
+    if (!folder) return;
+
+    // takeRow, not takeChild: takeChild leaves an empty row behind, so the
+    // folder would never run out of children.
+    while (folder->rowCount() > 0) {
+        invisibleRootItem()->appendRow(folder->takeRow(0));
+    }
+
+    QStandardItem *parent = folder->parent() ? folder->parent() : invisibleRootItem();
+    parent->removeRow(folder->row());
+}
+
 void SceneTreeModel::cleanupEmptyItems()
 {
     cleanupEmptyItemsRecursive(invisibleRootItem());
@@ -6016,18 +6160,18 @@ void SceneTreeModel::cleanupEmptyItemsRecursive(QStandardItem *parent)
             continue;
         }
 
+        // For scene items, they are managed by updateTree now
+        if (child->type() == SceneTreeItem::UserType + 2) {
+            // Scene validation is handled in updateTree - skip here
+            continue;
+        }
+
         // Check if item has empty or whitespace-only text
         QString itemText = child->text();
         if (itemText.isEmpty() || itemText.trimmed().isEmpty()) {
             parent->removeRow(i);
             StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Cleanup",
                 QString("Removed empty item at row %1").arg(i).toUtf8().constData());
-            continue;
-        }
-
-        // For scene items, they are managed by updateTree now
-        if (child->type() == SceneTreeItem::UserType + 2) {
-            // Scene validation is handled in updateTree - skip here
             continue;
         }
 
@@ -6041,7 +6185,7 @@ void SceneTreeModel::cleanupEmptyItemsRecursive(QStandardItem *parent)
                     QString("Folder '%1' is empty after cleanup - considering for removal").arg(itemText).toUtf8().constData());
                 // Note: We don't auto-remove empty folders as user might want to keep them
             }
-        } else if (child->type() != SceneTreeItem::UserType + 2) {
+        } else {
             // Handle items with unknown/invalid types
             StreamUP::DebugLogger::LogDebug("SceneOrganiser", "Cleanup",
                 QString("Found item '%1' with unknown type %2, removing").arg(itemText).arg(child->type()).toUtf8().constData());
@@ -7025,12 +7169,49 @@ QString SceneTreeModel::serialiseLayout()
 {
     obs_data_t *root = obs_data_create();
     obs_data_array_t *folder_array = createFolderArray(*invisibleRootItem());
+    addSceneIds(folder_array);
     obs_data_set_array(root, "layout", folder_array);
     obs_data_array_release(folder_array);
 
     const QString json = QString::fromUtf8(obs_data_get_json(root));
     obs_data_release(root);
     return json;
+}
+
+void SceneTreeModel::addSceneIds(obs_data_array_t *layout)
+{
+    const size_t count = obs_data_array_count(layout);
+    for (size_t i = 0; i < count; ++i) {
+        obs_data_t *item = obs_data_array_item(layout, i);
+        if (obs_data_array_t *children = obs_data_get_array(item, "children")) {
+            addSceneIds(children);
+            obs_data_array_release(children);
+        } else if (obs_source_t *source = Canvas::FindScene(m_canvasType, obs_data_get_string(item, "name"))) {
+            obs_data_set_string(item, "uuid", obs_source_get_uuid(source));
+            obs_source_release(source);
+        }
+        obs_data_release(item);
+    }
+}
+
+void SceneTreeModel::updateSceneNamesFromIds(obs_data_array_t *layout)
+{
+    const size_t count = obs_data_array_count(layout);
+    for (size_t i = 0; i < count; ++i) {
+        obs_data_t *item = obs_data_array_item(layout, i);
+        if (obs_data_array_t *children = obs_data_get_array(item, "children")) {
+            updateSceneNamesFromIds(children);
+            obs_data_array_release(children);
+        } else if (obs_data_has_user_value(item, "uuid")) {
+            if (obs_source_t *source = obs_get_source_by_uuid(obs_data_get_string(item, "uuid"))) {
+                if (Canvas::SceneBelongsTo(m_canvasType, source)) {
+                    obs_data_set_string(item, "name", obs_source_get_name(source));
+                }
+                obs_source_release(source);
+            }
+        }
+        obs_data_release(item);
+    }
 }
 
 void SceneTreeModel::restoreLayout(const QString &json)
@@ -7042,6 +7223,7 @@ void SceneTreeModel::restoreLayout(const QString &json)
 
     obs_data_array_t *folder_array = obs_data_get_array(root, "layout");
     if (folder_array) {
+        updateSceneNamesFromIds(folder_array);
         cleanupSceneTree();
         loadFolderArray(folder_array, *invisibleRootItem());
         obs_data_array_release(folder_array);
@@ -7334,6 +7516,7 @@ void SceneOrganiserDock::setupQuickTabs()
     applyThemeRowStyling();
 
     connect(m_quickTree, &QAbstractItemView::clicked, this, &SceneOrganiserDock::onQuickTreeActivated);
+    connect(m_quickTree, &QAbstractItemView::doubleClicked, this, &SceneOrganiserDock::onQuickTreeDoubleClicked);
     connect(m_quickTree->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this]() { updateUIEnabledState(); });
 
@@ -7465,6 +7648,71 @@ static QString TabAnchorKey(bool isFolder, const QString &name)
     return (isFolder ? QStringLiteral("f:") : QStringLiteral("s:")) + name;
 }
 
+// Marks which of several rows with the same name at one level is meant.
+static QString TabPathPart(int nth, const QString &anchorKey)
+{
+    return QString::number(nth) + QLatin1Char(':') + anchorKey;
+}
+
+// Identifies a tab row across a rebuild: its folders and its own name, from the
+// top. Rows are replaced on every refresh, so anything that waits on a menu or a
+// dialog holds one of these, never the row.
+static QString TabRowPath(QStandardItem *row)
+{
+    QStringList parts;
+    for (QStandardItem *walk = row; walk; walk = walk->parent()) {
+        const bool isFolder = walk->data(TabItemIsFolderRole).toBool();
+        QStandardItem *parent = walk->parent();
+        if (!parent && walk->model()) {
+            parent = walk->model()->invisibleRootItem();
+        }
+
+        int nth = 0;
+        for (int i = 0; parent && i < parent->rowCount() && parent->child(i) != walk; ++i) {
+            QStandardItem *sibling = parent->child(i);
+            if (sibling && sibling->data(TabItemIsFolderRole).toBool() == isFolder && sibling->text() == walk->text()) {
+                ++nth;
+            }
+        }
+        parts.prepend(TabPathPart(nth, TabAnchorKey(isFolder, walk->text())));
+    }
+    return parts.join(QChar(0x1e));
+}
+
+// The rows behind a set of paths, top to bottom.
+static QList<QStandardItem *> TabRowsAtPaths(QStandardItem *parent, const QStringList &paths)
+{
+    QList<QStandardItem *> rows;
+    for (int i = 0; i < parent->rowCount(); ++i) {
+        QStandardItem *row = parent->child(i);
+        if (!row) {
+            continue;
+        }
+        if (paths.contains(TabRowPath(row))) {
+            rows << row;
+        } else {
+            rows << TabRowsAtPaths(row, paths);
+        }
+    }
+    return rows;
+}
+
+// The folder a TabRowPath() names, in the tab's own data.
+static TabNode *TabFolderAtPath(QVector<TabNode> &nodes, const QStringList &parts, int depth = 0)
+{
+    QHash<QString, int> seen;
+    for (TabNode &node : nodes) {
+        if (!node.isFolder) {
+            continue;
+        }
+        const QString key = TabAnchorKey(true, node.name);
+        if (TabPathPart(seen[key]++, key) == parts.value(depth)) {
+            return (depth + 1 == parts.size()) ? &node : TabFolderAtPath(node.children, parts, depth + 1);
+        }
+    }
+    return nullptr;
+}
+
 // Puts a level's unlisted scenes back into what was read from the screen, each
 // after the row it followed when the tab was built. A scene whose row has gone
 // elsewhere goes at the end of the level instead of being lost.
@@ -7512,23 +7760,16 @@ void SceneOrganiserDock::refreshQuickList()
     // Clicking a scene here rebuilds the list too, so without carrying the
     // selection across, every click wiped the one before it and a run of rows
     // could never be selected. Rows are matched back up by their path.
-    auto rowPath = [](QStandardItem *row) {
-        QStringList parts;
-        for (QStandardItem *walk = row; walk; walk = walk->parent()) {
-            parts.prepend(TabAnchorKey(walk->data(TabItemIsFolderRole).toBool(), walk->text()));
-        }
-        return parts.join(QChar(0x1e));
-    };
     QSet<QString> keepSelected;
     QString keepCurrent;
     if (QItemSelectionModel *selection = m_quickTree->selectionModel()) {
         for (const QModelIndex &index : selection->selectedIndexes()) {
             if (QStandardItem *row = TabItemFromIndex(m_quickProxy, m_quickModel, index)) {
-                keepSelected.insert(rowPath(row));
+                keepSelected.insert(TabRowPath(row));
             }
         }
         if (QStandardItem *row = TabItemFromIndex(m_quickProxy, m_quickModel, selection->currentIndex())) {
-            keepCurrent = rowPath(row);
+            keepCurrent = TabRowPath(row);
         }
     }
 
@@ -7653,7 +7894,7 @@ void SceneOrganiserDock::refreshQuickList()
                 if (!row) {
                     continue;
                 }
-                const QString path = rowPath(row);
+                const QString path = TabRowPath(row);
                 const QModelIndex index = m_quickProxy->mapFromSource(row->index());
                 if (keepSelected.contains(path)) {
                     reselect.select(index, index);
@@ -7727,9 +7968,54 @@ void SceneOrganiserDock::onQuickTreeActivated(const QModelIndex &index)
         return;
     }
 
-    if (QStandardItem *treeItem = m_model->findSceneItemByName(item->text())) {
-        activateSceneItem(treeItem);
-        refreshQuickList();
+    const QString sceneName = item->text();
+    if (m_model->findSceneItemByName(sceneName)) {
+        handleSceneClick(sceneName);
+
+        if (obs_source_t *current = Canvas::GetCurrentScene(m_canvasType)) {
+            updateQuickTreeLiveMarker(QString::fromUtf8(obs_source_get_name(current)));
+            obs_source_release(current);
+        }
+    }
+}
+
+void SceneOrganiserDock::onQuickTreeDoubleClicked(const QModelIndex &index)
+{
+    QStandardItem *item = TabItemFromIndex(m_quickProxy, m_quickModel, index);
+    if (!item || !(item->flags() & Qt::ItemIsEnabled) || item->data(TabItemIsFolderRole).toBool()) {
+        return;
+    }
+
+    const QString sceneName = item->text();
+    if (m_model->findSceneItemByName(sceneName)) {
+        handleSceneDoubleClick(sceneName);
+    }
+}
+
+void SceneOrganiserDock::updateQuickTreeLiveMarker(const QString &liveScene, QStandardItem *parent)
+{
+    if (!m_quickModel) {
+        return;
+    }
+    if (!parent) {
+        parent = m_quickModel->invisibleRootItem();
+    }
+
+    for (int i = 0; i < parent->rowCount(); ++i) {
+        QStandardItem *row = parent->child(i);
+        if (!row || !(row->flags() & Qt::ItemIsEnabled)) {
+            continue;
+        }
+        if (row->data(TabItemIsFolderRole).toBool()) {
+            if (row->rowCount() > 0) {
+                updateQuickTreeLiveMarker(liveScene, row);
+            }
+            continue;
+        }
+        const bool isLive = !liveScene.isEmpty() && row->text() == liveScene;
+        if (row->data(ProgramSceneRole).toBool() != isLive) {
+            row->setData(isLive, ProgramSceneRole);
+        }
     }
 }
 
@@ -7824,14 +8110,19 @@ void SceneOrganiserDock::onQuickTreeContextMenu(const QPoint &pos)
         menu.addSeparator();
 
         if (singleFolder && arrangeable) {
-            QStandardItem *folder = tops.first();
-            menu.addAction(QString::fromUtf8(obs_frontend_get_locale_string("Rename"), -1), this, [this, folder]() {
-                onRenameTabFolderClicked(folder);
+            const QString path = TabRowPath(tops.first());
+            const QString name = tops.first()->text();
+            menu.addAction(QString::fromUtf8(obs_frontend_get_locale_string("Rename"), -1), this, [this, path, name]() {
+                onRenameTabFolderClicked(path, name);
             });
         }
         if (arrangeable) {
-            menu.addAction(obs_module_text("SceneOrganiser.Action.RemoveFromTab"), this, [this, tops]() {
-                removeTabRows(tops);
+            QStringList paths;
+            for (QStandardItem *top : tops) {
+                paths << TabRowPath(top);
+            }
+            menu.addAction(obs_module_text("SceneOrganiser.Action.RemoveFromTab"), this, [this, paths]() {
+                removeTabRows(TabRowsAtPaths(m_quickModel->invisibleRootItem(), paths));
             });
         }
 
@@ -7960,25 +8251,38 @@ void SceneOrganiserDock::onAddTabFolderClicked()
         });
 }
 
-void SceneOrganiserDock::onRenameTabFolderClicked(QStandardItem *item)
+void SceneOrganiserDock::onRenameTabFolderClicked(const QString &folderPath, const QString &oldName)
 {
-    if (!item || !item->data(TabItemIsFolderRole).toBool()) {
-        return;
-    }
-
     QPointer<SceneOrganiserDock> self(this);
-    const QString oldName = item->text();
+    const QString tabToken = currentTabToken();
 
     su::prompt(this,
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.RenameFolder.Title")),
         QString::fromUtf8(obs_module_text("SceneOrganiser.Dialog.RenameFolder.Text")),
         oldName,
-        [self, item, oldName](const QString &newName) {
+        [self, tabToken, folderPath, oldName](const QString &newName) {
             if (!self || newName.trimmed().isEmpty() || newName.trimmed() == oldName) {
                 return;
             }
-            item->setText(newName.trimmed());
-            self->commitQuickTreeToTab();
+
+            // The tab showing now may not be the one the folder is in.
+            QVector<TabNode> *nodes = nullptr;
+            if (tabToken == QLatin1String(kTabTokenFavourites)) {
+                nodes = &self->m_favouriteNodes;
+            } else if (tabToken.startsWith(QLatin1String(kTabTokenCustomPrefix))) {
+                const int tab = self->customTabIndexByName(tabToken.mid(int(strlen(kTabTokenCustomPrefix))));
+                if (tab >= 0) {
+                    nodes = &self->m_customTabs[tab].nodes;
+                }
+            }
+
+            TabNode *folder = nodes ? TabFolderAtPath(*nodes, folderPath.split(QChar(0x1e))) : nullptr;
+            if (!folder) {
+                return;
+            }
+            folder->name = newName.trimmed();
+            self->refreshQuickList();
+            self->SaveConfiguration();
         });
 }
 
@@ -8625,7 +8929,7 @@ QVector<TabNode> SceneOrganiserDock::contextTabNodes() const
         }
     }
     if (items.isEmpty()) {
-        items << m_currentContextItem;
+        items << m_currentContextItem.get();
     }
 
     // Tree order, not click order, so a run of scenes lands in the tab the way
@@ -8917,7 +9221,7 @@ static QVector<TabNode> TabNodesFromArray(obs_data_array_t *array)
 
 void SceneOrganiserDock::saveQuickTabs(const QString &configDir, const QString &sceneCollectionName)
 {
-    const QString path = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_quick_tabs.json";
+    const QString path = CollectionData::SettingsFilePath(configDir, m_configKey, sceneCollectionName, "quick_tabs.json");
 
     obs_data_t *root = obs_data_create();
     obs_data_set_string(root, "current_tab", currentTabToken().toUtf8().constData());
@@ -8972,14 +9276,14 @@ void SceneOrganiserDock::loadQuickTabs(const QString &configDir, const QString &
     m_customTabs.clear();
     m_tabOrder.clear();
 
-    const QString path = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_quick_tabs.json";
+    const QString path = CollectionData::ExistingSettingsFilePath(configDir, m_configKey, sceneCollectionName, "quick_tabs.json");
 
     obs_data_t *root = obs_data_create_from_json_file(path.toUtf8().constData());
     if (!root) {
         // Nothing in the new format: try the flat file this replaced, so tabs
         // made before folders existed are carried over rather than lost. It is
         // read once and then written back as JSON by the next save.
-        const QString legacyPath = configDir + "/" + m_configKey + "_" + sceneCollectionName + "_quick_tabs.txt";
+        const QString legacyPath = CollectionData::ExistingSettingsFilePath(configDir, m_configKey, sceneCollectionName, "quick_tabs.txt");
         const bool migrated = loadLegacyQuickTabs(legacyPath);
 
         StreamUP::DebugLogger::LogInfo("SceneOrganiser",

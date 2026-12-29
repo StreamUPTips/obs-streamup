@@ -581,6 +581,16 @@ void WebSocketButtonConfigDialog::onSourceChanged(int index)
 void WebSocketButtonConfigDialog::onRequestChanged()
 {
 	refreshPreview();
+
+	// JSON written for one request makes no sense on another. A vendor's
+	// request is typed letter by letter, so there it stays.
+	const int source = sourceSelector->currentIndex();
+	const QString type = currentRequestType();
+	if (source != argsSource || (source != 2 && !argsRequest.isEmpty() && type != argsRequest))
+		jsonEdit->clear();
+	argsSource = source;
+	argsRequest = type;
+
 	rebuildArgumentFields();
 
 	// Only ever a suggestion: once the user has typed a name of their own it stands.
@@ -669,8 +679,13 @@ void WebSocketButtonConfigDialog::rebuildArgumentFields()
 	{
 		QSignalBlocker block(rawJsonCheck);
 		rawJsonCheck->setVisible(hasFriendly);
-		if (!hasFriendly)
+		if (!hasFriendly && !rawJsonCheck->isChecked()) {
 			rawJsonCheck->setChecked(true);
+			rawForced = true;
+		} else if (hasFriendly && rawForced) {
+			rawJsonCheck->setChecked(false);
+			rawForced = false;
+		}
 	}
 
 	const bool raw = rawJsonCheck->isChecked();

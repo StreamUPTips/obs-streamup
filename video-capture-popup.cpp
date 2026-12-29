@@ -46,6 +46,13 @@ VideoCapturePopup::VideoCapturePopup(QWidget *parent)
 	activateButton->setToolTip(obs_module_text("Menu.VideoCapture.ActivateAll"));
 	deactivateButton->setToolTip(obs_module_text("Menu.VideoCapture.DeactivateAll"));
 	refreshButton->setToolTip(obs_module_text("Menu.VideoCapture.RefreshAll"));
+
+	if (!StreamUP::SourceManager::VideoCaptureControlSupported()) {
+		for (QPushButton *button : {activateButton, deactivateButton, refreshButton}) {
+			button->setEnabled(false);
+			button->setToolTip(obs_module_text("Feature.VideoCapture.NotifyWindowsOnly"));
+		}
+	}
 	
 	// Create horizontal layout
 	layout = new QHBoxLayout(this);

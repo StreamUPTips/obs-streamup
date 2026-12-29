@@ -26,6 +26,7 @@
 
 #include <QApplication>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -173,7 +174,11 @@ protected:
 		}
 		if (!m_watching && window()) {
 			m_watching = true;
-			window()->installEventFilter(this);
+			// Not the close event: Esc and accept() never send one.
+			if (auto *dialog = qobject_cast<QDialog *>(window()))
+				QObject::connect(dialog, &QDialog::finished, this, [this]() {
+					QTimer::singleShot(0, qApp, [changed = changedSinceOpen()]() { AskToRestart(changed); });
+				});
 		}
 		m_visibility->start();
 	}
@@ -182,12 +187,6 @@ protected:
 		for (Card &c : m_cards)
 			c.demo->setPlaying(false);
 		QWidget::hideEvent(e);
-	}
-	bool eventFilter(QObject *obj, QEvent *e) override
-	{
-		if (obj == window() && e->type() == QEvent::Close)
-			QTimer::singleShot(0, qApp, [changed = changedSinceOpen()]() { AskToRestart(changed); });
-		return QWidget::eventFilter(obj, e);
 	}
 
 private:
@@ -489,6 +488,14 @@ public:
 		m_shell.content->addWidget(m_stack, 1);
 		const int m = su::S(su::ShadowDialog::kShadowMargin);
 		resize(su::S(980) + 2 * m, su::S(760) + 2 * m);
+		// Every way out ends here; Esc never sends a close event.
+		QObject::connect(this, &QDialog::finished, this, [this]() {
+			if (onClosed) {
+				auto cb = std::move(onClosed);
+				onClosed = nullptr;
+				QTimer::singleShot(0, qApp, cb);
+			}
+		});
 	}
 
 	std::function<void()> onClosed;
@@ -503,17 +510,6 @@ public:
 		m_stack->setCurrentIndex(slot);
 		setTitle(welcome ? T("Welcome.Title") : T("WhatsNew.Title"));
 		rebuildFooter();
-	}
-
-protected:
-	void closeEvent(QCloseEvent *e) override
-	{
-		su::ShadowDialog::closeEvent(e);
-		if (onClosed) {
-			auto cb = std::move(onClosed);
-			onClosed = nullptr;
-			QTimer::singleShot(0, qApp, cb);
-		}
 	}
 
 private:

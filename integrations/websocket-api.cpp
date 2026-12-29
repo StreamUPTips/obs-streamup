@@ -117,8 +117,9 @@ void WebsocketRequestBitrate(obs_data_t *request_data, obs_data_t *response_data
 		return;
 	}
 
+	// A new stream counts from zero again.
 	if (bytesSent < lastBytesSent) {
-		bytesSent = 0;
+		lastBytesSent = 0;
 	}
 
 	uint64_t bytesBetween = bytesSent - lastBytesSent;
@@ -760,10 +761,19 @@ void WebsocketOpenSceneFilters(obs_data_t *request_data, obs_data_t *response_da
 }
 
 //-------------------VIDEO CAPTURE DEVICE MANAGEMENT-------------------
+static const char *const VIDEO_CAPTURE_UNSUPPORTED =
+	"Video capture devices can only be turned on and off in OBS on Windows";
+
 void WebsocketActivateAllVideoCaptureDevices(obs_data_t *request_data, obs_data_t *response_data, void *private_data)
 {
 	UNUSED_PARAMETER(request_data);
 	UNUSED_PARAMETER(private_data);
+
+	if (!StreamUP::SourceManager::VideoCaptureControlSupported()) {
+		obs_data_set_string(response_data, "error", VIDEO_CAPTURE_UNSUPPORTED);
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
 
 	bool success = StreamUP::SourceManager::ActivateAllVideoCaptureDevices(false);
 	if (success) {
@@ -780,6 +790,12 @@ void WebsocketDeactivateAllVideoCaptureDevices(obs_data_t *request_data, obs_dat
 	UNUSED_PARAMETER(request_data);
 	UNUSED_PARAMETER(private_data);
 
+	if (!StreamUP::SourceManager::VideoCaptureControlSupported()) {
+		obs_data_set_string(response_data, "error", VIDEO_CAPTURE_UNSUPPORTED);
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+
 	bool success = StreamUP::SourceManager::DeactivateAllVideoCaptureDevices(false);
 	if (success) {
 		obs_data_set_string(response_data, "status", "All video capture devices deactivated successfully");
@@ -794,6 +810,12 @@ void WebsocketRefreshAllVideoCaptureDevices(obs_data_t *request_data, obs_data_t
 {
 	UNUSED_PARAMETER(request_data);
 	UNUSED_PARAMETER(private_data);
+
+	if (!StreamUP::SourceManager::VideoCaptureControlSupported()) {
+		obs_data_set_string(response_data, "error", VIDEO_CAPTURE_UNSUPPORTED);
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
 
 	bool success = StreamUP::SourceManager::RefreshAllVideoCaptureDevices(false);
 	if (success) {

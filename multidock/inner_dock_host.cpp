@@ -12,6 +12,7 @@
 #include "persistence.hpp"
 #include <streamup/ui/gallery-style.hpp>
 #include <obs-module.h>
+#include <QAction>
 #include <QApplication>
 #include <QWidget>
 #include <QLabel>
@@ -100,7 +101,7 @@ void InnerDockHost::ReleaseAllDocks()
             continue;
         }
 
-        const DockId dockId = GenerateDockId(dock);
+        const DockId dockId = CapturedIdOf(dock);
         const CapturedDock captured = m_capturedDocks.value(dockId);
 
         DisconnectDockSignals(dock);
@@ -121,6 +122,62 @@ void InnerDockHost::ReleaseAllDocks()
 
     StreamUP::DebugLogger::LogInfoFormat("MultiDock", "Released %d dock(s) from MultiDock '%s' back to OBS",
          (int)docks.size(), m_multiDockId.toUtf8().constData());
+}
+
+void InnerDockHost::ReturnAllDocks()
+{
+    EndHold();
+
+    for (QDockWidget* dock : GetAllDocks()) {
+        // Inside a closed MultiDock it was not on screen, so it does not pop
+        // up now. Its entry in the Docks menu brings it back.
+        const QDockWidget* outer = OuterDockOf(dock);
+        const bool shown = outer && !outer->isHidden() && !dock->isHidden();
+        RemoveDock(dock);
+        dock->setVisible(shown);
+    }
+}
+
+DockId InnerDockHost::CapturedIdOf(const QDockWidget* dock) const
+{
+    if (dock) {
+        for (auto it = m_capturedDocks.cbegin(); it != m_capturedDocks.cend(); ++it) {
+            if (it->widget.data() == dock) {
+                return it.key();
+            }
+        }
+    }
+    return DockId();
+}
+
+QStringList InnerDockHost::GetMissingDockIds() const
+{
+    QStringList ids;
+    for (auto it = m_capturedDocks.cbegin(); it != m_capturedDocks.cend(); ++it) {
+        if (!it->widget) {
+            ids.append(it.key());
+        }
+    }
+    return ids;
+}
+
+void InnerDockHost::ForgetMissingDock(const DockId& id)
+{
+    const auto it = m_capturedDocks.constFind(id);
+    if (it != m_capturedDocks.cend() && !it->widget) {
+        m_capturedDocks.remove(id);
+    }
+}
+
+void InnerDockHost::RefreshDockId(QDockWidget* dock)
+{
+    const DockId before = CapturedIdOf(dock);
+    const DockId now = GenerateDockId(dock);
+    if (before.isEmpty() || before == now || m_capturedDocks.value(now).widget) {
+        return;
+    }
+    const CapturedDock captured = m_capturedDocks.take(before);
+    m_capturedDocks.insert(now, captured);
 }
 
 
@@ -179,8 +236,11 @@ void InnerDockHost::AddDock(QDockWidget* dock, Qt::DockWidgetArea area)
         return;
     }
     
+    // A record whose dock is gone does not count. OBS deletes a dock and makes
+    // it again under the same name, as it does with Twitch chat when the
+    // profile changes, and the new one takes over the record.
     DockId dockId = GenerateDockId(dock);
-    if (m_capturedDocks.contains(dockId)) {
+    if (IsCaptured(dock) || m_capturedDocks.value(dockId).widget) {
         StreamUP::DebugLogger::LogWarningFormat("MultiDock", "Add Dock", "Dock '%s' is already captured",
              dockId.toUtf8().constData());
         return;
@@ -213,6 +273,15 @@ void InnerDockHost::AddDock(QDockWidget* dock, Qt::DockWidgetArea area)
     captured.widget = dock;
     captured.original = original;
     m_capturedDocks[dockId] = captured;
+
+    // It lives here now, so no other MultiDock waits for it to come back.
+    if (QMainWindow* mainWindow = GetObsMainWindow()) {
+        for (InnerDockHost* host : mainWindow->findChildren<InnerDockHost*>()) {
+            if (host != this) {
+                host->ForgetMissingDock(dockId);
+            }
+        }
+    }
     
     // Move dock to this host - let it behave naturally
     addDockWidget(area, dock);
@@ -272,8 +341,8 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
         return;
     }
     
-    DockId dockId = GenerateDockId(dock);
-    if (!m_capturedDocks.contains(dockId)) {
+    const DockId dockId = CapturedIdOf(dock);
+    if (dockId.isEmpty()) {
         return;
     }
     
@@ -310,13 +379,20 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
     }
     
     // Return to original parent if possible
-    if (captured.original.main) {
-        captured.original.main->addDockWidget(captured.original.area, dock);
+    QMainWindow* mainWindow = GetObsMainWindow();
+    QMainWindow* home = captured.original.main ? captured.original.main.data() : mainWindow;
+    if (home) {
+        const Qt::DockWidgetArea area = captured.original.area;
+        home->addDockWidget(area == Qt::NoDockWidgetArea ? Qt::RightDockWidgetArea : area, dock);
         // Docked first, even when it is about to float: a dock that arrives
         // floating leaves Qt's layout stuck, and later docks are never placed.
         dock->setFloating(false);
         dock->setFloating(captured.original.wasFloating);
     }
+
+    // An ordinary OBS dock again, so it follows OBS's own Lock Docks.
+    const QAction* lock = mainWindow ? mainWindow->findChild<QAction*>("lockDocks") : nullptr;
+    dock->setFeatures(lock && lock->isChecked() ? QDockWidget::NoDockWidgetFeatures : kUnlockedFeatures);
     
     // Remove from captured list
     m_capturedDocks.remove(dockId);
@@ -332,7 +408,7 @@ void InnerDockHost::RemoveDock(QDockWidget* dock)
 
 void InnerDockHost::TakeOutDock(QDockWidget* dock, QRect place)
 {
-    if (!dock || !m_capturedDocks.contains(GenerateDockId(dock))) {
+    if (!IsCaptured(dock)) {
         return;
     }
 
@@ -353,11 +429,6 @@ void InnerDockHost::TakeOutDock(QDockWidget* dock, QRect place)
     EndHold();
     RemoveDock(dock);
 
-    // An ordinary OBS dock again, so it follows OBS's own Lock Docks.
-    const QMainWindow* mainWindow = GetObsMainWindow();
-    const QAction* lock = mainWindow ? mainWindow->findChild<QAction*>("lockDocks") : nullptr;
-    dock->setFeatures(lock && lock->isChecked() ? QDockWidget::NoDockWidgetFeatures : kUnlockedFeatures);
-
     dock->setFloating(true);
     dock->resize(place.size());
     dock->move(place.topLeft());
@@ -368,7 +439,7 @@ void InnerDockHost::TakeOutDock(QDockWidget* dock, QRect place)
 
 void InnerDockHost::TakeInDock(QDockWidget* dock)
 {
-    if (!dock || m_capturedDocks.contains(GenerateDockId(dock))) {
+    if (!dock || IsCaptured(dock)) {
         return;
     }
     EndHold();
@@ -396,7 +467,7 @@ void InnerDockHost::TakeInDock(QDockWidget* dock)
     QTimer::singleShot(0, this, [this, added, way]() {
         if (added && added->parent() == this) {
             const int room = way == Qt::Vertical ? height() : width();
-            resizeDocks({added}, {room / qMax(1, int(m_capturedDocks.size()))}, way);
+            resizeDocks({added}, {room / qMax(1, int(GetAllDocks().size()))}, way);
         }
     });
 }
@@ -649,7 +720,7 @@ bool InnerDockHost::eventFilter(QObject* obj, QEvent* event)
     // Handle close events for dock widgets to return them instead of just hiding
     if (event->type() == QEvent::Close) {
         QDockWidget* dock = qobject_cast<QDockWidget*>(obj);
-        if (dock && m_capturedDocks.contains(GenerateDockId(dock))) {
+        if (IsCaptured(dock)) {
             // Remove the dock from this MultiDock and return it to main window
             EndHold();
             RemoveDock(dock);
@@ -717,6 +788,11 @@ void InnerDockHost::ConnectDockSignals(QDockWidget* dock)
         }
     });
 
+    // OBS renames a custom browser dock while it is in here, which changes its
+    // id. Followed as it happens: OBS deletes those docks before the last save.
+    connect(dock, &QObject::objectNameChanged, this, [this, dock]() { RefreshDockId(dock); });
+    connect(dock, &QWidget::windowTitleChanged, this, [this, dock]() { RefreshDockId(dock); });
+
     // Override dock's close behavior to return dock to main window instead of just hiding
     // We need to install an event filter to catch close events
     dock->removeEventFilter(this); // Guard against duplicate installation
@@ -752,6 +828,8 @@ void InnerDockHost::DisconnectDockSignals(QDockWidget* dock)
     }
     disconnect(m_toggleConnections.take(dock));
     disconnect(m_floatConnections.take(dock));
+    disconnect(dock, &QObject::objectNameChanged, this, nullptr);
+    disconnect(dock, &QWidget::windowTitleChanged, this, nullptr);
 
     // Remove event filter
     dock->removeEventFilter(this);

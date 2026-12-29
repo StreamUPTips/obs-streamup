@@ -767,6 +767,18 @@ void RestoreBinding(Binding &b)
 
 	if (b.key == kEnabledKey) {
 		obs_source_set_enabled(target, b.original.value("v").toBool());
+	} else if (b.bit) {
+		// Only this control's bit goes back: the others belong to the
+		// controls beside it (bold and italic share one setting).
+		const long long bit = b.bit;
+		const bool on = (static_cast<long long>(b.original.value("v").toDouble()) & bit) != 0;
+		UpdateKey(target, b.key, [on, bit](obs_data_t *d, const char *k) {
+			const long long now = obs_data_get_int(d, k);
+			obs_data_set_int(d, k, on ? (now | bit) : (now & ~bit));
+		});
+	} else if (!b.hadUserValue && b.key.contains('.')) {
+		// Inside an object: take the entry back out of it.
+		UpdateKey(target, b.key, [](obs_data_t *d, const char *k) { obs_data_erase(d, k); });
 	} else if (!b.hadUserValue) {
 		// The setting was on its default at install. Put it back on the
 		// default rather than pinning today's default as a user value.

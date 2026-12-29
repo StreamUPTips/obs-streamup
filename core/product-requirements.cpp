@@ -1,6 +1,7 @@
 #include "product-requirements.hpp"
 #include "plugin-state.hpp"
 #include "path-utils.hpp"
+#include "string-utils.hpp"
 #include "version-utils.hpp"
 
 #include <streamup/debug-logger.hpp>
@@ -303,8 +304,9 @@ Result Check(const QString &path)
 			continue;
 		}
 		pm::PluginRow row = pm::RowForListedPlugin(name);
+		// From the file itself, so only a web page may be opened from it.
 		const std::string url = q.value("url").toString().toStdString();
-		if (!url.empty()) {
+		if (StreamUP::StringUtils::IsWebUrl(QString::fromStdString(url))) {
 			row.websiteUrl = url;
 			if (listed == allPlugins.end())
 				row.downloadUrl = url;

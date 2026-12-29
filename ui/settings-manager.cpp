@@ -168,6 +168,14 @@ static void SaveModuleSettings(obs_data_t *data, const ModuleSettings &in)
     obs_data_release(modulesData);
 }
 
+// Writes to a temporary file and swaps it in, keeping the last one as
+// configs.json.bak, so a crash part way through never loses the settings.
+// If the swap is refused (a virus scanner holding the file), write directly.
+static bool WriteSettingsFile(obs_data_t *data, const char *path)
+{
+	return obs_data_save_json_safe(data, path, "tmp", "bak") || obs_data_save_json(data, path);
+}
+
 obs_data_t *LoadSettings()
 {
 	std::lock_guard<std::mutex> lock(settingsCacheMutex);
@@ -180,10 +188,22 @@ obs_data_t *LoadSettings()
 
 	char *configPath = StreamUP::PathUtils::GetOBSConfigPath("configs.json");
 	obs_data_t *data = obs_data_create_from_json_file(configPath);
+	bool damaged = false;
+	if (!data) {
+		// A file that won't parse is kept aside, never written over, and the
+		// backup from the last good save takes its place.
+		damaged = os_file_exists(configPath);
+		if (damaged) {
+			const std::string aside = std::string(configPath) + ".damaged";
+			os_rename(configPath, aside.c_str());
+			StreamUP::DebugLogger::LogWarning("Settings", "The settings file is damaged. It is kept as configs.json.damaged");
+		}
+		data = obs_data_create_from_json_file_safe(configPath, "bak");
+	}
 
 	// Latch whether the file existed prior to this session (for first-launch wizard detection).
 	if (!settingsFileFirstLoadChecked) {
-		settingsFileExistedAtFirstLoad = (data != nullptr);
+		settingsFileExistedAtFirstLoad = (data != nullptr || damaged);
 		settingsFileFirstLoadChecked = true;
 	}
 
@@ -226,8 +246,7 @@ obs_data_t *LoadSettings()
 		obs_data_set_obj(data, "dock_tools", dockData);
 		obs_data_release(dockData);
 
-		if (obs_data_save_json(data, configPath)) {
-		} else {
+		if (!WriteSettingsFile(data, configPath)) {
 			StreamUP::DebugLogger::LogWarning("Settings", "Failed to save default settings to file");
 		}
 	} else {
@@ -252,7 +271,7 @@ bool SaveSettings(obs_data_t *settings)
 	char *configPath = StreamUP::PathUtils::GetOBSConfigPath("configs.json");
 	bool success = false;
 
-	if (obs_data_save_json(settings, configPath)) {
+	if (WriteSettingsFile(settings, configPath)) {
 		success = true;
 
 		// Invalidate cache so next load picks up the updated settings

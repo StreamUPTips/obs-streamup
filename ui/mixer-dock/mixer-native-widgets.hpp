@@ -34,6 +34,7 @@
 #include <QAbstractButton>
 #include <QColor>
 #include <QFrame>
+#include <QIcon>
 #include <QMutex>
 #include <QPixmap>
 #include <QPointer>
@@ -283,6 +284,10 @@ private:
 
 // The same "class" helpers OBS's widgets use (idian), so state classes such
 // as "checked" and "hover" reach the theme the same way.
+// OBS's own mixer icon, or StreamUP's copy on an OBS that does not have it.
+bool obsHasIcon(const QString &name);
+QIcon obsIcon(const QString &name);
+
 namespace StyleClass {
 // Each returns true when the widget's classes actually changed. A widget
 // that has not been polished yet is left alone: its first polish (when it is

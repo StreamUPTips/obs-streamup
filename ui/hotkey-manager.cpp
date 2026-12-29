@@ -267,8 +267,8 @@ void HotkeyCopyShowTransition(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey
 		return;
 	}
 
-	// Get current scene
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	// Get the scene the selection is in
+	obs_source_t *current_scene = StreamUP::SourceManager::GetSelectionScene();
 	if (!current_scene) {
 		StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Hotkey.CopyShowTransition.Name"),
 							      obs_module_text("Feature.Transition.NotifyNoScene"));
@@ -325,8 +325,8 @@ void HotkeyCopyHideTransition(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey
 		return;
 	}
 
-	// Get current scene
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	// Get the scene the selection is in
+	obs_source_t *current_scene = StreamUP::SourceManager::GetSelectionScene();
 	if (!current_scene) {
 		StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Hotkey.CopyHideTransition.Name"),
 							      obs_module_text("Feature.Transition.NotifyNoScene"));
@@ -389,8 +389,8 @@ void HotkeyPasteShowTransition(void *data, obs_hotkey_id id, obs_hotkey_t *hotke
 		return;
 	}
 
-	// Get current scene
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	// Get the scene the selection is in
+	obs_source_t *current_scene = StreamUP::SourceManager::GetSelectionScene();
 	if (!current_scene) {
 		StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Hotkey.PasteShowTransition.Name"),
 							      obs_module_text("Feature.Transition.NotifyNoScene"));
@@ -456,8 +456,8 @@ void HotkeyPasteHideTransition(void *data, obs_hotkey_id id, obs_hotkey_t *hotke
 		return;
 	}
 
-	// Get current scene
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	// Get the scene the selection is in
+	obs_source_t *current_scene = StreamUP::SourceManager::GetSelectionScene();
 	if (!current_scene) {
 		StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Hotkey.PasteHideTransition.Name"),
 							      obs_module_text("Feature.Transition.NotifyNoScene"));

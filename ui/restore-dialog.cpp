@@ -523,8 +523,13 @@ void ShowRestoreDialog(QWidget *over)
 		}
 
 		dialog->close();
-		su::info(parent, obs_module_text("Restore.Staged.Title"),
-			 QString(obs_module_text("Restore.Staged.Message")).arg(QFileInfo(safetyPath).fileName()));
+		QDialog *ready = su::info(
+			parent, obs_module_text("Restore.Staged.Title"),
+			QString(obs_module_text("Restore.Staged.Message")).arg(QFileInfo(safetyPath).fileName()));
+		// The button says it closes OBS, so it does, the same way File > Exit would.
+		QWidget *obsWindow = static_cast<QWidget *>(obs_frontend_get_main_window());
+		QObject::connect(ready, &QDialog::finished, obsWindow,
+				 [obsWindow]() { QTimer::singleShot(0, obsWindow, [obsWindow]() { obsWindow->close(); }); });
 	});
 
 	// Double width: the tabbed lists need room, and the fact table reads far

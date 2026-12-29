@@ -34,6 +34,15 @@ bool MakeAsyncGetRequest(const std::string& url,
  */
 size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* out);
 
+/**
+ * @brief Stop every request, running or new. Called once, when OBS is closing:
+ * callbacks of cancelled asynchronous requests are not run.
+ */
+void CancelAll();
+
+/** @brief True once CancelAll() has been called */
+bool IsCancelled();
+
 } // namespace HttpClient
 } // namespace StreamUP
 

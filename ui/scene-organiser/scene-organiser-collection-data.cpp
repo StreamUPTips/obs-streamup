@@ -3,11 +3,13 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <obs.hpp>
+#include <algorithm>
 #include <iterator>
 #include <QDir>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QString>
 
@@ -64,10 +66,36 @@ QString CurrentCollection()
     return collection;
 }
 
-QString CollectionFilePath(const QString &dir, const Canvas &canvas, const QString &collection,
-                           const char *suffix)
+bool IsReservedInFileNames(QChar c)
 {
-    return dir + "/" + canvas.configKey + "_" + collection + "_" + suffix;
+    return c.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(c);
+}
+
+// Escapes what a file name cannot hold as %XX. A name that already looks
+// escaped is escaped again, so two collections never share a file.
+QString FileNameForCollection(const QString &collection)
+{
+    static const QRegularExpression escaped(QStringLiteral("%[0-9A-F]{2}"));
+    if (std::none_of(collection.begin(), collection.end(), IsReservedInFileNames) &&
+        !collection.contains(escaped))
+        return collection;
+
+    QString out;
+    for (const QChar c : collection) {
+        if (c == QLatin1Char('%') || IsReservedInFileNames(c)) {
+            out += QLatin1Char('%');
+            out += QString::number(c.unicode(), 16).toUpper().rightJustified(2, QLatin1Char('0'));
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+QString CanvasReadPath(const QString &dir, const Canvas &canvas, const QString &collection, const char *suffix)
+{
+    return ExistingSettingsFilePath(dir, QString::fromLatin1(canvas.configKey), collection,
+                                    QString::fromLatin1(suffix));
 }
 
 // Copies this collection's saved layout for one canvas into a fresh object.
@@ -93,7 +121,7 @@ obs_data_t *GatherCanvas(const QString &dir, const Canvas &canvas, const QString
 
     obs_data_t *files = obs_data_create();
     for (const char *suffix : kFileSuffixes) {
-        QFile file(CollectionFilePath(dir, canvas, collection, suffix));
+        QFile file(CanvasReadPath(dir, canvas, collection, suffix));
         if (!file.open(QIODevice::ReadOnly))
             continue;
         obs_data_set_string(files, suffix, file.readAll().constData());
@@ -126,7 +154,7 @@ QString Fingerprint(const QString &dir, const Canvas &canvas, const QString &col
     };
     add(dir + "/" + canvas.treeFile);
     for (const char *suffix : kFileSuffixes)
-        add(CollectionFilePath(dir, canvas, collection, suffix));
+        add(CanvasReadPath(dir, canvas, collection, suffix));
     return out;
 }
 
@@ -136,7 +164,7 @@ QString Fingerprint(const QString &dir, const Canvas &canvas, const QString &col
 bool HasLocalData(const QString &dir, const Canvas &canvas, const QString &collection)
 {
     for (const char *suffix : kFileSuffixes) {
-        if (QFile::exists(CollectionFilePath(dir, canvas, collection, suffix)))
+        if (QFile::exists(CanvasReadPath(dir, canvas, collection, suffix)))
             return true;
     }
 
@@ -174,7 +202,8 @@ void RestoreCanvas(const QString &dir, const Canvas &canvas, const QString &coll
         for (const char *suffix : kFileSuffixes) {
             if (!obs_data_has_user_value(files, suffix))
                 continue;
-            QSaveFile file(CollectionFilePath(dir, canvas, collection, suffix));
+            QSaveFile file(SettingsFilePath(dir, QString::fromLatin1(canvas.configKey), collection,
+                                            QString::fromLatin1(suffix)));
             if (!file.open(QIODevice::WriteOnly))
                 continue;
             file.write(obs_data_get_string(files, suffix));
@@ -268,6 +297,20 @@ void OnSaveLoad(obs_data_t *moduleData, bool saving, void *)
 }
 
 } // namespace
+
+QString SettingsFilePath(const QString &dir, const QString &configKey, const QString &collection,
+                         const QString &suffix)
+{
+    return dir + "/" + configKey + "_" + FileNameForCollection(collection) + "_" + suffix;
+}
+
+QString ExistingSettingsFilePath(const QString &dir, const QString &configKey, const QString &collection,
+                                 const QString &suffix)
+{
+    const QString path = SettingsFilePath(dir, configKey, collection, suffix);
+    const QString oldPath = dir + "/" + configKey + "_" + collection + "_" + suffix;
+    return (!QFile::exists(path) && QFile::exists(oldPath)) ? oldPath : path;
+}
 
 void Register()
 {

@@ -1,19 +1,22 @@
 #include "adjustment-layer.hpp"
 #include "source-icon.hpp"
+#include "../core/canvas-lookup.hpp"
 #include "version.h"
 
 #include <obs.h>
 #include <obs-module.h>
-#include <obs-frontend-api.h>
 #include <util/threading.h>
 #include <graphics/vec4.h>
 #include <graphics/matrix4.h>
 #include <graphics/srgb.h>
 
-#include <vector>
-#include <string>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 #define SOURCE_ID "streamup_adjustment_layer"
 
@@ -30,10 +33,14 @@ static inline bool TransitionIsActive(obs_source_t *transition)
 // the program transition is animating.
 static bool IsProgramTransitionActive()
 {
-	obs_source_t *tr = obs_frontend_get_current_transition();
+	// What is really on Program, so a scene's own transition counts too. The
+	// frontend's answer comes from a Qt combo box, which is not safe to read
+	// on the graphics thread.
+	obs_source_t *tr = obs_get_output_source(0);
 	if (!tr)
 		return false;
-	bool active = TransitionIsActive(tr);
+	bool active = obs_source_get_type(tr) == OBS_SOURCE_TYPE_TRANSITION &&
+		      TransitionIsActive(tr);
 	obs_source_release(tr);
 	return active;
 }
@@ -106,8 +113,10 @@ namespace AdjustmentLayer {
 static const char *GetName(void *type_data);
 static void *Create(obs_data_t *settings, obs_source_t *source);
 static void Destroy(void *data);
-static void Activate(void *data);
-static void Deactivate(void *data);
+static void Load(void *data, obs_data_t *settings);
+static void Save(void *data, obs_data_t *settings);
+static void EnumActiveSources(void *data, obs_source_enum_proc_t enum_callback,
+			      void *param);
 static uint32_t GetWidth(void *data);
 static uint32_t GetHeight(void *data);
 static void VideoTick(void *data, float seconds);
@@ -309,42 +318,102 @@ static void ShowItemSilently(obs_sceneitem_t *item)
 		obs_source_release(tr);
 }
 
-// ---- Helper: check if item is visible or was hidden by us ----
-static inline bool IsItemVisible(obs_sceneitem_t *item,
-				 const std::vector<int64_t> &hidden_ids)
+// ---- Hidden item markers ----
+//
+// Hide Originals switches scene items off, and that is part of the scene's
+// saved state. Each item it hides therefore carries a marker in its private
+// settings saying which layer hid it and where, so it can be put back after a
+// crash or a save. The marker is only believed for the exact item it was
+// written for: OBS copies private settings when a scene is duplicated.
+//
+// The marker stays on the item once written and only its flag changes, so a
+// save on another thread never sees the settings change shape.
+
+static const char *const MARKER_OWNER = "streamup_adjustment_layer_owner";
+static const char *const MARKER_HIDDEN = "streamup_adjustment_layer_hid";
+
+// How long after a load, or after a scene is added, copied markers are tidied.
+static const int RESCAN_TICKS = 60;
+
+// Where an item is: "/<scene or group>/<item id>"
+static std::string MarkerPlace(obs_sceneitem_t *item)
 {
-	if (obs_sceneitem_visible(item))
-		return true;
+	obs_scene_t *scene = obs_sceneitem_get_scene(item);
+	const char *uuid =
+		scene ? obs_source_get_uuid(obs_scene_get_source(scene))
+		      : nullptr;
+	return std::string("/") + (uuid ? uuid : "") + "/" +
+	       std::to_string(obs_sceneitem_get_id(item));
+}
 
-	// Item is not visible, but if a hide transition is still playing
-	// we need to keep rendering it (so it fades out instead of popping)
-	obs_source_t *hide_tr = obs_sceneitem_get_transition(item, false);
-	if (hide_tr && TransitionIsActive(hide_tr))
-		return true;
+static bool InPrivateScene(obs_sceneitem_t *item)
+{
+	obs_scene_t *scene = obs_sceneitem_get_scene(item);
+	return scene && obs_obj_is_private(obs_scene_get_source(scene));
+}
 
-	// Check if WE hid this item (still needs to be in our capture)
-	if (hidden_ids.empty())
+static void WriteMarker(AdjustmentLayerData *d, obs_sceneitem_t *item)
+{
+	OBSDataAutoRelease priv = obs_sceneitem_get_private_settings(item);
+	const std::string owner = d->marker_layer + MarkerPlace(item);
+	if (owner != obs_data_get_string(priv, MARKER_OWNER))
+		obs_data_set_string(priv, MARKER_OWNER, owner.c_str());
+	obs_data_set_bool(priv, MARKER_HIDDEN, true);
+}
+
+// True when this layer, or the one it was loaded or copied from, wrote it.
+static bool MarkerIsOurs(const AdjustmentLayerData *d, const char *owner)
+{
+	const std::string text = owner;
+	const std::string prefix = text.substr(0, text.find('/'));
+	if (prefix.empty())
 		return false;
-	int64_t id = obs_sceneitem_get_id(item);
-	for (int64_t hid : hidden_ids)
-		if (hid == id)
-			return true;
-	return false;
+	return prefix == d->marker_layer ||
+	       (d->loaded && prefix == d->previous_layer);
+}
+
+static void ClearMarker(AdjustmentLayerData *d, obs_sceneitem_t *item)
+{
+	OBSDataAutoRelease priv = obs_sceneitem_get_private_settings(item);
+	if (obs_data_get_bool(priv, MARKER_HIDDEN) &&
+	    MarkerIsOurs(d, obs_data_get_string(priv, MARKER_OWNER)))
+		obs_data_set_bool(priv, MARKER_HIDDEN, false);
+}
+
+// Whether an invisible item was hidden by this layer and not by the user.
+static bool TrustsMarker(AdjustmentLayerData *d, obs_sceneitem_t *item)
+{
+	OBSDataAutoRelease priv = obs_sceneitem_get_private_settings(item);
+	if (!obs_data_get_bool(priv, MARKER_HIDDEN))
+		return false;
+
+	const char *owner = obs_data_get_string(priv, MARKER_OWNER);
+	if (!MarkerIsOurs(d, owner))
+		return false;
+	if (d->marker_layer + MarkerPlace(item) == owner)
+		return true;
+
+	// A copied marker. It is right at the moment of the copy, and stays
+	// right in Studio Mode's own copy of the scene, where the user has no
+	// way to hide anything. In any other scene the user may have changed
+	// the item since, so it counts for nothing.
+	return d->rescan_ticks > 0 || InPrivateScene(item);
 }
 
 // ---- Parent scene discovery ----
 struct ParentSearchData {
 	obs_source_t *target_source;
-	obs_scene_t *found_scene;
-	obs_sceneitem_t *found_group;
+	bool found;
+	OBSSceneItem group;
 };
 
 static bool FindInGroupCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 				void *data)
 {
+	UNUSED_PARAMETER(scene);
 	auto *search = static_cast<ParentSearchData *>(data);
 	if (obs_sceneitem_get_source(item) == search->target_source) {
-		search->found_scene = scene;
+		search->found = true;
 		return false;
 	}
 	return true;
@@ -353,23 +422,19 @@ static bool FindInGroupCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 static bool FindInSceneCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 				void *data)
 {
+	UNUSED_PARAMETER(scene);
 	auto *search = static_cast<ParentSearchData *>(data);
-	obs_source_t *item_source = obs_sceneitem_get_source(item);
 
-	if (item_source == search->target_source) {
-		search->found_scene = scene;
+	if (obs_sceneitem_get_source(item) == search->target_source) {
+		search->found = true;
 		return false;
 	}
 
-	if (obs_sceneitem_is_group(item) && item_source) {
-		ParentSearchData gsearch = {};
-		gsearch.target_source = search->target_source;
-
+	if (obs_sceneitem_is_group(item)) {
 		obs_sceneitem_group_enum_items(item, FindInGroupCallback,
-					       &gsearch);
-		if (gsearch.found_scene) {
-			search->found_scene = gsearch.found_scene;
-			search->found_group = item;
+					       search);
+		if (search->found) {
+			search->group = item;
 			return false;
 		}
 	}
@@ -377,19 +442,94 @@ static bool FindInSceneCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 	return true;
 }
 
-static bool SceneEnumCallback(void *data, obs_source_t *source)
+// The scenes on Program. In Studio Mode these can be private copies that no
+// scene list contains.
+static std::vector<OBSSource> GetProgramScenes()
 {
-	auto *search = static_cast<ParentSearchData *>(data);
-	obs_scene_t *scene = obs_scene_from_source(source);
-	if (!scene)
-		return true;
+	std::vector<OBSSource> scenes;
+	OBSSourceAutoRelease output = obs_get_output_source(0);
+	if (!output)
+		return scenes;
 
-	obs_scene_enum_items(scene, FindInSceneCallback, search);
+	if (obs_source_get_type(output) == OBS_SOURCE_TYPE_TRANSITION) {
+		OBSSourceAutoRelease a = obs_transition_get_source(
+			output, OBS_TRANSITION_SOURCE_A);
+		OBSSourceAutoRelease b = obs_transition_get_source(
+			output, OBS_TRANSITION_SOURCE_B);
+		if (b && obs_scene_from_source(b))
+			scenes.emplace_back(b.Get());
+		if (a && a.Get() != b.Get() && obs_scene_from_source(a))
+			scenes.emplace_back(a.Get());
+	} else if (obs_scene_from_source(output)) {
+		scenes.emplace_back(output.Get());
+	}
+	return scenes;
+}
 
-	if (search->found_scene)
-		return false;
+// Every scene on every canvas, plus the ones on Program. They are only
+// gathered here and looked into afterwards, once OBS's own lists are unlocked.
+static std::vector<OBSSource> GetAllScenes()
+{
+	std::vector<OBSCanvas> canvases;
+	obs_enum_canvases(
+		[](void *param, obs_canvas_t *canvas) {
+			static_cast<std::vector<OBSCanvas> *>(param)
+				->emplace_back(canvas);
+			return true;
+		},
+		&canvases);
 
-	return true;
+	std::vector<OBSSource> scenes;
+	for (const OBSCanvas &canvas : canvases) {
+		if (!canvas)
+			continue;
+		obs_canvas_enum_scenes(
+			canvas,
+			[](void *param, obs_source_t *source) {
+				static_cast<std::vector<OBSSource> *>(param)
+					->emplace_back(source);
+				return true;
+			},
+			&scenes);
+	}
+
+	for (const OBSSource &program : GetProgramScenes()) {
+		bool listed = false;
+		for (const OBSSource &scene : scenes) {
+			if (scene.Get() == program.Get()) {
+				listed = true;
+				break;
+			}
+		}
+		if (!listed)
+			scenes.push_back(program);
+	}
+	return scenes;
+}
+
+// The scenes a layer sits in, the ones on Program first.
+static std::vector<LayerParent> FindParents(obs_source_t *self,
+					    bool showing_only)
+{
+	std::vector<LayerParent> parents;
+	for (const OBSSource &source : GetAllScenes()) {
+		if (!source || (showing_only && !obs_source_showing(source)))
+			continue;
+		obs_scene_t *scene = obs_scene_from_source(source);
+		if (!scene)
+			continue;
+
+		ParentSearchData search = {self, false, OBSSceneItem()};
+		obs_scene_enum_items(scene, FindInSceneCallback, &search);
+		if (search.found)
+			parents.push_back({source, search.group});
+	}
+
+	std::stable_partition(parents.begin(), parents.end(),
+			      [](const LayerParent &parent) {
+				      return obs_source_active(parent.scene);
+			      });
+	return parents;
 }
 
 // ---- Render a single scene item onto the composite texture ----
@@ -509,13 +649,13 @@ static void RenderSceneItem(AdjustmentLayerData *data, obs_sceneitem_t *item)
 	}
 }
 
-// ---- Collection callback data and callbacks ----
+// ---- Collecting the items below the layer ----
 
 struct CollectBelowData {
-	AdjustmentLayerData *d;
-	obs_source_t *self_source;
-	std::vector<obs_sceneitem_t *> *items;
-	const std::vector<int64_t> *hidden_ids;
+	obs_source_t *stop_source;
+	obs_sceneitem_t *stop_item;
+	bool stopped;
+	std::vector<OBSSceneItem> items;
 };
 
 static bool CollectBelowCallback(obs_scene_t *scene, obs_sceneitem_t *item,
@@ -524,264 +664,292 @@ static bool CollectBelowCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 	UNUSED_PARAMETER(scene);
 	auto *ctx = static_cast<CollectBelowData *>(data);
 
-	if (obs_sceneitem_get_source(item) == ctx->self_source)
+	if (item == ctx->stop_item ||
+	    (ctx->stop_source &&
+	     obs_sceneitem_get_source(item) == ctx->stop_source)) {
+		ctx->stopped = true;
 		return false;
+	}
 
-	if (IsItemVisible(item, *ctx->hidden_ids) &&
-	    PassesFilter(ctx->d, item))
-		ctx->items->push_back(item);
-
+	ctx->items.emplace_back(item);
 	return true;
 }
 
-struct CollectBelowGroupData {
-	AdjustmentLayerData *d;
-	obs_sceneitem_t *group_item;
-	std::vector<obs_sceneitem_t *> *items;
-	const std::vector<int64_t> *hidden_ids;
-};
-
-static bool CollectBelowGroupCallback(obs_scene_t *scene,
-				      obs_sceneitem_t *item, void *data)
+static void CollectBelow(AdjustmentLayerData *d, obs_scene_t *scene,
+			 obs_source_t *stop_source, obs_sceneitem_t *stop_item,
+			 std::vector<OBSSceneItem> &items)
 {
-	UNUSED_PARAMETER(scene);
-	auto *ctx = static_cast<CollectBelowGroupData *>(data);
-
-	if (item == ctx->group_item)
-		return false;
-
-	if (IsItemVisible(item, *ctx->hidden_ids) &&
-	    PassesFilter(ctx->d, item))
-		ctx->items->push_back(item);
-
-	return true;
-}
-
-// ---- Shared collection orchestration ----
-static void CollectTargetItems(AdjustmentLayerData *d,
-			       const std::vector<int64_t> &hidden_ids)
-{
-	d->collected_items.clear();
-	auto &items = d->collected_items;
-
-	if (!d->parent_cache_valid || !d->cached_parent_scene)
+	if (!scene)
 		return;
 
-	if (d->cached_parent_group) {
-		obs_source_t *group_source =
-			obs_sceneitem_get_source(d->cached_parent_group);
-		obs_scene_t *group_scene =
-			obs_group_from_source(group_source);
-		if (!group_scene)
-			return;
+	CollectBelowData ctx = {stop_source, stop_item, false, {}};
+	obs_scene_enum_items(scene, CollectBelowCallback, &ctx);
+	if (!ctx.stopped)
+		return; // Taken out of the scene since it was found.
 
-		CollectBelowData ctx = {d, d->source, &items, &hidden_ids};
-		obs_scene_enum_items(group_scene, CollectBelowCallback,
-				     &ctx);
-
-		if (!d->group_only) {
-			obs_scene_t *parent_scene = obs_sceneitem_get_scene(
-				d->cached_parent_group);
-			if (parent_scene) {
-				CollectBelowGroupData gctx = {
-					d, d->cached_parent_group, &items,
-					&hidden_ids};
-				obs_scene_enum_items(
-					parent_scene,
-					CollectBelowGroupCallback, &gctx);
-			}
-		}
-	} else {
-		CollectBelowData ctx = {d, d->source, &items, &hidden_ids};
-		obs_scene_enum_items(d->cached_parent_scene,
-				     CollectBelowCallback, &ctx);
+	for (const OBSSceneItem &item : ctx.items) {
+		if (PassesFilter(d, item))
+			items.push_back(item);
 	}
 }
 
-// ---- Restore hidden items via callbacks (using silent show) ----
-static bool RestoreHiddenCallback(obs_scene_t *scene, obs_sceneitem_t *item,
-				  void *data)
+// Everything the layer applies to in one of its scenes, visible or not.
+static void CollectTargets(AdjustmentLayerData *d, const LayerParent &parent,
+			   std::vector<OBSSceneItem> &items)
 {
-	UNUSED_PARAMETER(scene);
-	auto *ids = static_cast<std::vector<int64_t> *>(data);
-
-	if (!obs_sceneitem_visible(item)) {
-		int64_t id = obs_sceneitem_get_id(item);
-		for (int64_t hid : *ids) {
-			if (hid == id) {
-				ShowItemSilently(item);
-				break;
-			}
-		}
+	obs_scene_t *scene = obs_scene_from_source(parent.scene);
+	if (!parent.group) {
+		CollectBelow(d, scene, d->source, nullptr, items);
+		return;
 	}
-	return true;
+
+	CollectBelow(d,
+		     obs_group_from_source(
+			     obs_sceneitem_get_source(parent.group)),
+		     d->source, nullptr, items);
+	if (!d->group_only)
+		CollectBelow(d, scene, nullptr, parent.group, items);
 }
 
-static bool RestoreWithGroupsCallback(obs_scene_t *scene,
-				      obs_sceneitem_t *item, void *data)
+// ---- Hide-originals tracking ----
+
+static HiddenItem *FindHidden(AdjustmentLayerData *d, obs_sceneitem_t *item)
 {
-	RestoreHiddenCallback(scene, item, data);
-
-	if (obs_sceneitem_is_group(item))
-		obs_sceneitem_group_enum_items(item, RestoreHiddenCallback,
-					       data);
-
-	return true;
+	for (HiddenItem &hidden : d->hidden_items) {
+		if (hidden.item.Get() == item)
+			return &hidden;
+	}
+	return nullptr;
 }
 
-static bool RestoreEnumCallback(void *param, obs_source_t *source)
+// A hidden item no longer keeps its source running, so the layer does it
+// instead. Without this a video stops and a browser or camera can shut down.
+static void HoldActive(AdjustmentLayerData *d, HiddenItem &hidden)
 {
-	obs_scene_t *scene = obs_scene_from_source(source);
-	if (!scene)
-		return true;
+	obs_source_t *source =
+		obs_source_get_ref(obs_sceneitem_get_source(hidden.item));
+	if (!source)
+		return;
+	if (!obs_source_add_active_child(d->source, source)) {
+		obs_source_release(source); // It contains this layer.
+		return;
+	}
 
-	obs_scene_enum_items(scene, RestoreWithGroupsCallback, param);
-	return true;
+	hidden.held = source;
+	std::lock_guard<std::mutex> lock(d->held_mutex);
+	d->held_sources.push_back(source);
+}
+
+static void ReleaseHold(AdjustmentLayerData *d, HiddenItem &hidden)
+{
+	obs_source_t *source = hidden.held;
+	if (!source)
+		return;
+	hidden.held = nullptr;
+
+	{
+		std::lock_guard<std::mutex> lock(d->held_mutex);
+		auto it = std::find(d->held_sources.begin(),
+				    d->held_sources.end(), source);
+		if (it != d->held_sources.end())
+			d->held_sources.erase(it);
+	}
+	obs_source_remove_active_child(d->source, source);
+	obs_source_release(source);
+}
+
+// Take charge of an item this layer has hidden, or is about to hide.
+static void TrackHidden(AdjustmentLayerData *d, obs_sceneitem_t *item)
+{
+	HiddenItem hidden;
+	hidden.item = item;
+	HoldActive(d, hidden);
+	WriteMarker(d, item);
+	d->hidden_items.push_back(std::move(hidden));
+}
+
+static void RestoreHidden(AdjustmentLayerData *d, HiddenItem &hidden)
+{
+	if (hidden.ours) {
+		ShowItemSilently(hidden.item);
+		ClearMarker(d, hidden.item);
+	}
+	ReleaseHold(d, hidden);
 }
 
 static void RestoreAllHiddenItems(AdjustmentLayerData *d)
 {
-	if (d->actively_hidden_ids.empty())
-		return;
-
-	obs_enum_scenes(RestoreEnumCallback, &d->actively_hidden_ids);
-	d->actively_hidden_ids.clear();
+	for (HiddenItem &hidden : d->hidden_items)
+		RestoreHidden(d, hidden);
+	d->hidden_items.clear();
 }
 
-// ---- Manage hide-originals: restore non-targets callback ----
-struct RestoreNonTargetsData {
-	const std::vector<int64_t> *actively_hidden_ids;
-	const std::vector<int64_t> *new_ids;
-};
-
-static bool RestoreNonTargetsCallback(obs_scene_t *scene,
-				      obs_sceneitem_t *item, void *data)
+// Catch up with what happened to the tracked items since the last frame.
+static void SyncHiddenItems(AdjustmentLayerData *d)
 {
-	UNUSED_PARAMETER(scene);
-	auto *ctx = static_cast<RestoreNonTargetsData *>(data);
+	for (size_t i = 0; i < d->hidden_items.size();) {
+		HiddenItem &hidden = d->hidden_items[i];
+		bool forget = false;
 
-	if (!obs_sceneitem_visible(item)) {
-		int64_t id = obs_sceneitem_get_id(item);
-		for (int64_t hid : *ctx->actively_hidden_ids) {
-			if (hid == id) {
-				bool in_new = false;
-				for (int64_t nid : *ctx->new_ids) {
-					if (nid == id) {
-						in_new = true;
-						break;
-					}
-				}
-				if (!in_new)
-					ShowItemSilently(item);
+		if (!obs_sceneitem_get_scene(hidden.item)) {
+			// Deleted, or replaced by a copy (undo, ungroup).
+			forget = true;
+			d->rescan_ticks = RESCAN_TICKS;
+		} else if (obs_sceneitem_visible(hidden.item)) {
+			// Switched back on by the user: leave it alone.
+			if (hidden.ours) {
+				hidden.ours = false;
+				ClearMarker(d, hidden.item);
+				ReleaseHold(d, hidden);
+			}
+		} else if (!hidden.ours) {
+			forget = true; // And now hidden by the user.
+		}
+
+		if (forget) {
+			ReleaseHold(d, hidden);
+			d->hidden_items.erase(d->hidden_items.begin() + i);
+		} else {
+			++i;
+		}
+	}
+}
+
+static bool HideTransitionActive(obs_sceneitem_t *item)
+{
+	obs_source_t *hide_tr = obs_sceneitem_get_transition(item, false);
+	return hide_tr && TransitionIsActive(hide_tr);
+}
+
+// Hide the originals in every scene of this layer that is on screen, and put
+// back any that no longer apply. While frozen nothing changes visibility.
+static void ManageHiddenItems(AdjustmentLayerData *d,
+			      const std::vector<LayerParent> &parents,
+			      bool frozen)
+{
+	std::vector<OBSSceneItem> targets;
+	for (const LayerParent &parent : parents)
+		CollectTargets(d, parent, targets);
+
+	// Items already hidden by this layer: saved while hidden, or copied
+	// into Studio Mode's Program scene. Version 3.0 left no marker, so for
+	// a layer it saved, the hidden items below it are taken as its own the
+	// first time only.
+	const bool legacy = !parents.empty() && d->adopt_legacy.exchange(false);
+	for (const OBSSceneItem &item : targets) {
+		if (obs_sceneitem_visible(item) || FindHidden(d, item))
+			continue;
+		if (TrustsMarker(d, item) ||
+		    (legacy && !HideTransitionActive(item)))
+			TrackHidden(d, item);
+	}
+
+	if (frozen)
+		return;
+
+	for (size_t i = 0; i < d->hidden_items.size();) {
+		HiddenItem &hidden = d->hidden_items[i];
+		bool wanted = false;
+		for (const OBSSceneItem &item : targets) {
+			if (item.Get() == hidden.item.Get()) {
+				wanted = true;
 				break;
 			}
 		}
-	}
-	return true;
-}
-
-// ---- Manage hide-originals visibility per tick ----
-static void ManageHiddenItems(AdjustmentLayerData *d)
-{
-	// Collect targets (including items we previously hid)
-	CollectTargetItems(d, d->actively_hidden_ids);
-
-	// Build set of new target IDs
-	std::vector<int64_t> new_ids;
-	new_ids.reserve(d->collected_items.size());
-	for (obs_sceneitem_t *item : d->collected_items)
-		new_ids.push_back(obs_sceneitem_get_id(item));
-
-	RestoreNonTargetsData rctx = {&d->actively_hidden_ids, &new_ids};
-
-	// Restore in group / scene as needed
-	if (d->cached_parent_group) {
-		obs_source_t *gs =
-			obs_sceneitem_get_source(d->cached_parent_group);
-		obs_scene_t *group_scene = obs_group_from_source(gs);
-		if (group_scene)
-			obs_scene_enum_items(group_scene,
-					     RestoreNonTargetsCallback,
-					     &rctx);
-		if (!d->group_only) {
-			obs_scene_t *parent =
-				obs_sceneitem_get_scene(
-					d->cached_parent_group);
-			if (parent)
-				obs_scene_enum_items(
-					parent, RestoreNonTargetsCallback,
-					&rctx);
+		if (wanted) {
+			++i;
+			continue;
 		}
-	} else if (d->cached_parent_scene) {
-		obs_scene_enum_items(d->cached_parent_scene,
-				     RestoreNonTargetsCallback, &rctx);
+		RestoreHidden(d, hidden);
+		d->hidden_items.erase(d->hidden_items.begin() + i);
 	}
 
 	// Hide newly targeted items (silently, without triggering transitions)
-	for (obs_sceneitem_t *item : d->collected_items) {
-		int64_t id = obs_sceneitem_get_id(item);
-		bool in_old = false;
-		for (int64_t hid : d->actively_hidden_ids) {
-			if (hid == id) {
-				in_old = true;
-				break;
-			}
-		}
-		if (!in_old && obs_sceneitem_visible(item))
-			HideItemSilently(item);
+	for (const OBSSceneItem &item : targets) {
+		if (!obs_sceneitem_visible(item) || FindHidden(d, item))
+			continue;
+		TrackHidden(d, item);
+		HideItemSilently(item);
 	}
-
-	d->actively_hidden_ids = std::move(new_ids);
 }
 
-// ---- Hide-originals startup recovery ----
-//
-// hide_originals works by calling obs_sceneitem_set_visible(item, false). That
-// flag is part of the scene's saved state, so the next time OBS loads the
-// collection the items come back invisible. Our actively_hidden_ids list is
-// runtime-only — empty on a fresh tick — so without recovery the AL would see
-// invisible items it cannot prove it owns and skip them, leaving the composite
-// empty and the source not visible until the user toggled hide_originals
-// off-and-on again. Adoption claims any included item that is currently
-// invisible at the moment we enter the hide_originals branch with an empty
-// tracker; we assume we hid it last session.
-
-static bool AdoptScanCallback(obs_scene_t *scene, obs_sceneitem_t *item,
-			      void *param)
+// Put back items that carry this layer's marker but are not being looked after:
+// left over from a crash or a save, or just copied along with their scene.
+static void RecoverMarkedItems(AdjustmentLayerData *d)
 {
-	UNUSED_PARAMETER(scene);
-	auto *d = static_cast<AdjustmentLayerData *>(param);
-	if (obs_sceneitem_get_source(item) == d->source)
+	auto gather = [](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+		static_cast<std::vector<OBSSceneItem> *>(param)->emplace_back(
+			item);
 		return true;
-	if (obs_sceneitem_visible(item))
-		return true;
-	if (!PassesFilter(d, item))
-		return true;
-	d->actively_hidden_ids.push_back(obs_sceneitem_get_id(item));
+	};
+
+	for (const LayerParent &parent : FindParents(d->source, false)) {
+		if (obs_obj_is_private(parent.scene))
+			continue;
+
+		std::vector<OBSSceneItem> items;
+		obs_scene_enum_items(obs_scene_from_source(parent.scene),
+				     gather, &items);
+		const size_t top_level = items.size();
+		for (size_t i = 0; i < top_level; i++) {
+			OBSSceneItem item = items[i];
+			if (obs_sceneitem_is_group(item))
+				obs_sceneitem_group_enum_items(item, gather,
+							       &items);
+		}
+
+		for (const OBSSceneItem &item : items) {
+			if (FindHidden(d, item))
+				continue;
+			if (!obs_sceneitem_visible(item)) {
+				if (!TrustsMarker(d, item))
+					continue;
+				ShowItemSilently(item);
+			}
+			ClearMarker(d, item);
+		}
+	}
+}
+
+// Whether an invisible item was hidden by another adjustment layer that sits
+// above this one. This layer still has to draw it then, or its own effect would
+// be missing. One hidden by a layer further down is drawn by that layer.
+static bool HiddenByLayerAbove(obs_sceneitem_t *item,
+			       const std::vector<OBSSceneItem> &below)
+{
+	OBSDataAutoRelease priv = obs_sceneitem_get_private_settings(item);
+	if (!obs_data_get_bool(priv, MARKER_HIDDEN))
+		return false;
+
+	const std::string owner = obs_data_get_string(priv, MARKER_OWNER);
+	const size_t split = owner.find('/');
+	if (split == std::string::npos ||
+	    (owner.substr(split) != MarkerPlace(item) && !InPrivateScene(item)))
+		return false;
+
+	const std::string layer = owner.substr(0, split);
+	for (const OBSSceneItem &other : below) {
+		const char *uuid =
+			obs_source_get_uuid(obs_sceneitem_get_source(other));
+		if (uuid && layer == uuid)
+			return false;
+	}
 	return true;
 }
 
-static void AdoptPreviouslyHidden(AdjustmentLayerData *d)
+// Fill collected_items with what the layer draws this frame.
+static void CollectVisibleItems(AdjustmentLayerData *d,
+				const LayerParent &parent)
 {
-	if (!d->parent_cache_valid)
-		return;
+	std::vector<OBSSceneItem> targets;
+	CollectTargets(d, parent, targets);
 
-	if (d->cached_parent_group) {
-		obs_source_t *gs =
-			obs_sceneitem_get_source(d->cached_parent_group);
-		obs_scene_t *group_scene = obs_group_from_source(gs);
-		if (group_scene)
-			obs_scene_enum_items(group_scene, AdoptScanCallback, d);
-		if (!d->group_only) {
-			obs_scene_t *parent = obs_sceneitem_get_scene(
-				d->cached_parent_group);
-			if (parent)
-				obs_scene_enum_items(parent,
-						     AdoptScanCallback, d);
-		}
-	} else if (d->cached_parent_scene) {
-		obs_scene_enum_items(d->cached_parent_scene, AdoptScanCallback,
-				     d);
+	for (const OBSSceneItem &item : targets) {
+		// An item fading out on its own hide transition is still drawn,
+		// so it does not pop.
+		if (obs_sceneitem_visible(item) || HideTransitionActive(item) ||
+		    FindHidden(d, item) || HiddenByLayerAbove(item, targets))
+			d->collected_items.push_back(item);
 	}
 }
 
@@ -794,12 +962,16 @@ static void AdoptPreviouslyHidden(AdjustmentLayerData *d)
 // that sits above it. The fix is to move the AL itself to one slot above the
 // lowest passing item every tick — that way the composite occupies the right
 // z-band and items above the AL render on top, undisturbed.
+//
+// Several layers can share the same lowest item. They stack directly above it
+// in whatever order they are in, or they would swap places forever.
 
 struct SnapScanCtx {
 	AdjustmentLayerData *d;
 	int pos;
 	int self_pos;
 	int lowest_passing;
+	bool gap; // Something other than a layer sits between the two
 };
 
 static bool SnapScanCallback(obs_scene_t *scene, obs_sceneitem_t *item,
@@ -807,64 +979,58 @@ static bool SnapScanCallback(obs_scene_t *scene, obs_sceneitem_t *item,
 {
 	UNUSED_PARAMETER(scene);
 	auto *c = static_cast<SnapScanCtx *>(param);
-	if (obs_sceneitem_get_source(item) == c->d->source) {
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	const char *id = obs_source_get_id(source);
+	const bool is_layer = id && strcmp(id, SOURCE_ID) == 0;
+
+	if (source == c->d->source) {
 		c->self_pos = c->pos;
-	} else if (PassesFilter(c->d, item)) {
-		if (c->lowest_passing == -1)
+	} else if (c->lowest_passing == -1) {
+		// Another layer only counts when the user listed it by name.
+		if ((!is_layer ||
+		     c->d->filter_mode == FILTER_MODE_INCLUDE_LIST) &&
+		    PassesFilter(c->d, item))
 			c->lowest_passing = c->pos;
+	} else if (c->self_pos == -1 && !is_layer) {
+		c->gap = true;
 	}
 	c->pos++;
 	return true;
 }
 
-static obs_sceneitem_t *FindSelfItem(obs_scene_t *scene, obs_source_t *self)
+static bool FindSelfCallback(obs_scene_t *, obs_sceneitem_t *item, void *param)
 {
-	struct FindCtx {
-		obs_source_t *self;
-		obs_sceneitem_t *result;
-	} ctx = {self, nullptr};
-	obs_scene_enum_items(
-		scene,
-		[](obs_scene_t *, obs_sceneitem_t *item, void *p) -> bool {
-			auto *c = static_cast<FindCtx *>(p);
-			if (obs_sceneitem_get_source(item) == c->self) {
-				obs_sceneitem_addref(item);
-				c->result = item;
-				return false;
-			}
-			return true;
-		},
-		&ctx);
-	return ctx.result;
+	auto *search = static_cast<ParentSearchData *>(param);
+	if (obs_sceneitem_get_source(item) != search->target_source)
+		return true;
+	search->group = item;
+	return false;
 }
 
-static void MaybeSnapZOrder(AdjustmentLayerData *d)
+static void MaybeSnapZOrder(AdjustmentLayerData *d, const LayerParent &parent)
 {
 	if (!d->auto_snap_zorder)
 		return;
 	if (d->filter_mode == FILTER_MODE_ALL_BELOW)
 		return;
-	if (!d->parent_cache_valid)
-		return;
 
 	// Decide which scene we're in (group's inner scene if the AL sits in
 	// a group, otherwise the parent scene).
-	obs_scene_t *scene = nullptr;
-	if (d->cached_parent_group) {
-		obs_source_t *gs =
-			obs_sceneitem_get_source(d->cached_parent_group);
-		scene = obs_group_from_source(gs);
-	} else {
-		scene = d->cached_parent_scene;
-	}
+	obs_scene_t *scene =
+		parent.group ? obs_group_from_source(
+				       obs_sceneitem_get_source(parent.group))
+			     : obs_scene_from_source(parent.scene);
 	if (!scene)
 		return;
 
-	SnapScanCtx ctx = {d, 0, -1, -1};
+	SnapScanCtx ctx = {d, 0, -1, -1, false};
 	obs_scene_enum_items(scene, SnapScanCallback, &ctx);
 
 	if (ctx.lowest_passing < 0 || ctx.self_pos < 0)
 		return; // Nothing to snap to, or the AL is not in this scene.
+
+	if (ctx.self_pos > ctx.lowest_passing && !ctx.gap)
+		return; // Already where we want to be.
 
 	// Target: one slot above the lowest passing item. set_order_position
 	// removes-and-reinserts, so we account for the AL's own current
@@ -873,14 +1039,10 @@ static void MaybeSnapZOrder(AdjustmentLayerData *d)
 	if (ctx.self_pos < ctx.lowest_passing)
 		target = ctx.lowest_passing; // AL was below the passing item; account for the shift on removal.
 
-	if (ctx.self_pos == target)
-		return; // Already where we want to be.
-
-	obs_sceneitem_t *self_item = FindSelfItem(scene, d->source);
-	if (!self_item)
-		return;
-	obs_sceneitem_set_order_position(self_item, target);
-	obs_sceneitem_release(self_item);
+	ParentSearchData self = {d->source, false, OBSSceneItem()};
+	obs_scene_enum_items(scene, FindSelfCallback, &self);
+	if (self.group)
+		obs_sceneitem_set_order_position(self.group, target);
 }
 
 // ---- OBS Source Callbacks ----
@@ -889,6 +1051,16 @@ static const char *GetName(void *type_data)
 {
 	UNUSED_PARAMETER(type_data);
 	return obs_module_text("AdjustmentLayer.Name");
+}
+
+// A duplicated scene copies the markers of its hidden items, so new scenes and
+// groups are looked over shortly after they appear.
+static void SourceCreated(void *data, calldata_t *cd)
+{
+	auto *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
+	if (source && obs_source_get_type(source) == OBS_SOURCE_TYPE_SCENE)
+		static_cast<AdjustmentLayerData *>(data)->rescan_requested =
+			true;
 }
 
 static void *Create(obs_data_t *settings, obs_source_t *source)
@@ -903,11 +1075,18 @@ static void *Create(obs_data_t *settings, obs_source_t *source)
 	data->filter_mode = FILTER_MODE_ALL_BELOW;
 	data->auto_snap_zorder = true;
 	data->settings_dirty = false;
-	data->cached_parent_scene = nullptr;
-	data->cached_parent_group = nullptr;
-	data->parent_cache_valid = false;
-	data->items_collected_in_tick = false;
 	data->collected_items.reserve(16);
+
+	// Studio Mode can put a private copy of the layer on Program. The copy
+	// goes by the original's id, which the copied markers carry.
+	const char *uuid = obs_source_get_uuid(source);
+	data->previous_layer = obs_data_get_string(settings, "layer_uuid");
+	if (obs_obj_is_private(source) && !data->previous_layer.empty())
+		data->marker_layer = data->previous_layer;
+	else
+		data->marker_layer = uuid ? uuid : "";
+	obs_data_set_string(settings, "layer_uuid",
+			    data->marker_layer.c_str());
 
 	pthread_mutex_init_value(&data->settings_mutex);
 	pthread_mutex_init(&data->settings_mutex, NULL);
@@ -921,6 +1100,11 @@ static void *Create(obs_data_t *settings, obs_source_t *source)
 	obs_leave_graphics();
 
 	Update(data, settings);
+
+	signal_handler_t *signals = obs_get_signal_handler();
+	signal_handler_connect(signals, "source_create", SourceCreated, data);
+	signal_handler_connect(signals, "source_create_canvas", SourceCreated,
+			       data);
 	return data;
 }
 
@@ -928,6 +1112,13 @@ static void Destroy(void *data)
 {
 	auto *d = static_cast<AdjustmentLayerData *>(data);
 
+	signal_handler_t *signals = obs_get_signal_handler();
+	signal_handler_disconnect(signals, "source_create", SourceCreated, d);
+	signal_handler_disconnect(signals, "source_create_canvas",
+				  SourceCreated, d);
+
+	d->collected_items.clear();
+	SyncHiddenItems(d);
 	RestoreAllHiddenItems(d);
 
 	obs_enter_graphics();
@@ -940,16 +1131,40 @@ static void Destroy(void *data)
 	delete d;
 }
 
-static void Activate(void *data)
-{
-	UNUSED_PARAMETER(data);
-	// Nothing needed - items will be hidden on next VideoTick
-}
-
-static void Deactivate(void *data)
+// Only called for a layer that came from saved data, never for a new one.
+static void Load(void *data, obs_data_t *settings)
 {
 	auto *d = static_cast<AdjustmentLayerData *>(data);
-	RestoreAllHiddenItems(d);
+	if (d->hide_originals &&
+	    !obs_data_get_bool(settings, "hide_originals_marked"))
+		d->adopt_legacy = true;
+	d->loaded = true;
+	d->rescan_requested = true;
+}
+
+static void Save(void *data, obs_data_t *settings)
+{
+	auto *d = static_cast<AdjustmentLayerData *>(data);
+	obs_data_set_string(settings, "layer_uuid", d->marker_layer.c_str());
+	// From here on hidden items carry markers. Left unset while the items
+	// of an older version still have to be claimed.
+	if (!d->adopt_legacy)
+		obs_data_set_bool(settings, "hide_originals_marked", true);
+}
+
+static void EnumActiveSources(void *data, obs_source_enum_proc_t enum_callback,
+			      void *param)
+{
+	auto *d = static_cast<AdjustmentLayerData *>(data);
+	std::vector<OBSSource> held;
+	{
+		std::lock_guard<std::mutex> lock(d->held_mutex);
+		held.assign(d->held_sources.begin(), d->held_sources.end());
+	}
+	for (const OBSSource &source : held) {
+		if (source)
+			enum_callback(d->source, source, param);
+	}
 }
 
 static uint32_t GetWidth(void *data)
@@ -966,27 +1181,43 @@ static uint32_t GetHeight(void *data)
 
 static void VideoTick(void *data, float seconds)
 {
-	UNUSED_PARAMETER(seconds);
 	auto *d = static_cast<AdjustmentLayerData *>(data);
+
+	d->collected_items.clear();
+	SyncHiddenItems(d);
+
+	if (d->rescan_requested.exchange(false))
+		d->rescan_ticks = RESCAN_TICKS;
+
+	// Visibility mutations are global scene state and will pop
+	// mid-transition, so freeze them while the program transition is
+	// animating.
+	const bool transition_active = IsProgramTransitionActive();
 
 	// Skip all work when the source isn't visible in any output
 	if (!obs_source_showing(d->source)) {
+		// Version 3.0 only left items hidden in the scene that was on
+		// screen when it saved. If this layer's scene is not on screen
+		// once OBS has loaded, whatever is hidden there was hidden by
+		// the user.
+		if (d->adopt_legacy && !GetProgramScenes().empty()) {
+			d->adopt_legacy_wait += seconds;
+			if (d->adopt_legacy_wait > 5.0f)
+				d->adopt_legacy = false;
+		}
+
 		// Restore any items we hid before going idle, but not during
 		// a program transition - the outgoing scene is still being
 		// rendered and mutating visibility would pop originals back on
 		// mid-fade.
-		if (!d->actively_hidden_ids.empty() &&
-		    !IsProgramTransitionActive())
+		if (!transition_active) {
 			RestoreAllHiddenItems(d);
-		d->parent_cache_valid = false;
+			if (d->rescan_ticks > 0) {
+				RecoverMarkedItems(d);
+				d->rescan_ticks--;
+			}
+		}
 		return;
-	}
-
-	// Update canvas dimensions
-	struct obs_video_info ovi;
-	if (obs_get_video_info(&ovi)) {
-		d->canvas_width = ovi.base_width;
-		d->canvas_height = ovi.base_height;
 	}
 
 	// Reset texrenders for this frame
@@ -1001,57 +1232,45 @@ static void VideoTick(void *data, float seconds)
 	}
 	pthread_mutex_unlock(&d->settings_mutex);
 
-	// Refresh parent scene cache
-	d->cached_parent_scene = nullptr;
-	d->cached_parent_group = nullptr;
-	d->parent_cache_valid = false;
+	const std::vector<LayerParent> showing = FindParents(d->source, true);
 
-	ParentSearchData search = {};
-	search.target_source = d->source;
-	search.found_scene = nullptr;
-	search.found_group = nullptr;
-
-	obs_enum_scenes(SceneEnumCallback, &search);
-
-	if (search.found_scene) {
-		d->cached_parent_scene = search.found_scene;
-		d->cached_parent_group = search.found_group;
-		d->parent_cache_valid = true;
-	}
-
-	// Manage hide-originals visibility. Visibility mutations are global
-	// scene state and will pop mid-transition, so freeze them while the
-	// program transition is animating. We still need collected_items
-	// populated for VideoRender, so collect without mutating.
-	d->items_collected_in_tick = false;
-	bool transition_active = IsProgramTransitionActive();
-	if (d->hide_originals && d->parent_cache_valid) {
-		// Recover from a previous session: items saved as invisible by
-		// us last time need to be claimed before ManageHiddenItems can
-		// see them as targets. Idempotent — does nothing if the
-		// tracker already has entries.
-		if (d->actively_hidden_ids.empty())
-			AdoptPreviouslyHidden(d);
-
-		if (transition_active) {
-			CollectTargetItems(d, d->actively_hidden_ids);
-		} else {
-			ManageHiddenItems(d);
-		}
-		d->items_collected_in_tick = true;
-	} else if (!d->hide_originals && !d->actively_hidden_ids.empty() &&
-		   !transition_active) {
-		// Feature was just turned off - restore all hidden items
-		// (but wait until any transition finishes)
+	if (d->hide_originals)
+		ManageHiddenItems(d, showing, transition_active);
+	else if (!transition_active)
 		RestoreAllHiddenItems(d);
+
+	if (d->rescan_ticks > 0 && !transition_active) {
+		RecoverMarkedItems(d);
+		d->rescan_ticks--;
 	}
 
 	// Snap z-position so include/exclude rendering happens at the
 	// correct depth. Skipped during program transitions for the same
 	// reason hide-originals is — mutating the source list mid-fade pops
 	// items around visually.
-	if (!transition_active)
-		MaybeSnapZOrder(d);
+	if (!transition_active) {
+		for (const LayerParent &parent : showing)
+			MaybeSnapZOrder(d, parent);
+	}
+
+	// Draw what is below the layer in the scene on Program, else in the
+	// one being previewed. On its own (a filter window, a source
+	// projector) it shows the first scene that has it.
+	if (!showing.empty()) {
+		CollectVisibleItems(d, showing.front());
+		StreamUP::CanvasLookup::GetCanvasSize(showing.front().scene,
+						      d->canvas_width,
+						      d->canvas_height);
+	} else {
+		const std::vector<LayerParent> all =
+			FindParents(d->source, false);
+		if (!all.empty()) {
+			CollectVisibleItems(d, all.front());
+			StreamUP::CanvasLookup::GetCanvasSize(
+				all.front().scene, d->canvas_width,
+				d->canvas_height);
+		}
+	}
 }
 
 static void VideoRender(void *data, gs_effect_t *effect)
@@ -1063,21 +1282,13 @@ static void VideoRender(void *data, gs_effect_t *effect)
 		return;
 	if (d->opacity == 0)
 		return;
-	if (!d->parent_cache_valid || !d->cached_parent_scene)
-		return;
-
 	// Use canvas dimensions for rendering (even when in a group, filters
 	// apply at canvas resolution)
 	uint32_t render_width = d->canvas_width;
 	uint32_t render_height = d->canvas_height;
 
-	// When hide_originals is on, items were already collected in VideoTick.
-	// Otherwise, collect them now.
-	if (!d->items_collected_in_tick) {
-		static const std::vector<int64_t> empty_ids;
-		CollectTargetItems(d, empty_ids);
-	}
-
+	// Collected in VideoTick, which also keeps the items alive until the
+	// next one.
 	auto &items = d->collected_items;
 	if (items.empty())
 		return;
@@ -1098,7 +1309,7 @@ static void VideoRender(void *data, gs_effect_t *effect)
 	gs_blend_state_push();
 	gs_reset_blend_state();
 
-	for (obs_sceneitem_t *render_item : items) {
+	for (const OBSSceneItem &render_item : items) {
 		RenderSceneItem(d, render_item);
 	}
 
@@ -1321,22 +1532,13 @@ static obs_properties_t *GetProperties(void *data)
 
 	// Populate dropdown with sources from the current scene only
 	if (d) {
-		ParentSearchData psearch = {};
-		psearch.target_source = d->source;
-		obs_enum_scenes(SceneEnumCallback, &psearch);
-
-		obs_scene_t *scene_to_walk = nullptr;
-		if (psearch.found_group) {
-			scene_to_walk = obs_sceneitem_get_scene(
-				psearch.found_group);
-		} else if (psearch.found_scene) {
-			scene_to_walk = psearch.found_scene;
-		}
-
-		if (scene_to_walk) {
+		const std::vector<LayerParent> parents =
+			FindParents(d->source, false);
+		if (!parents.empty()) {
 			PickerCallbackData pctx = {picker, d->source};
-			obs_scene_enum_items(scene_to_walk,
-					     AddPickerCallback, &pctx);
+			obs_scene_enum_items(
+				obs_scene_from_source(parents.front().scene),
+				AddPickerCallback, &pctx);
 		}
 	}
 
@@ -1402,6 +1604,8 @@ static void Update(void *data, obs_data_t *settings)
 	d->opacity = (int)obs_data_get_int(settings, "opacity");
 	d->group_only = obs_data_get_bool(settings, "group_only");
 	d->hide_originals = obs_data_get_bool(settings, "hide_originals");
+	if (!d->hide_originals)
+		d->adopt_legacy = false;
 	d->filter_mode = (int)obs_data_get_int(settings, "filter_mode");
 	d->auto_snap_zorder = obs_data_get_bool(settings, "auto_snap_zorder");
 
@@ -1447,8 +1651,9 @@ void Register()
 	info.get_name = GetName;
 	info.create = Create;
 	info.destroy = Destroy;
-	info.activate = Activate;
-	info.deactivate = Deactivate;
+	info.load = Load;
+	info.save = Save;
+	info.enum_active_sources = EnumActiveSources;
 	info.get_width = GetWidth;
 	info.get_height = GetHeight;
 	info.video_tick = VideoTick;

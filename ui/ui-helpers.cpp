@@ -17,6 +17,7 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QGridLayout>
+#include <QHash>
 #include <QObject>
 #include <QScreen>
 #include <QGuiApplication>
@@ -279,7 +280,13 @@ QString GetThemedIconPath(const QString &iconName)
 {
 	// One resolver for every StreamUP icon: the shared kit's Tabler set first,
 	// then this plugin's own :images/icons/ui files.
-	return StreamUP::Kit::IconPath(iconName);
+	// The icon picker once offered names that have no file. A button saved with
+	// one shows the nearest icon there is; the rest show their label instead.
+	static const QHash<QString, QString> kOldNames = {
+		{QStringLiteral("refresh"), QStringLiteral("refresh-browser-sources")},
+		{QStringLiteral("save"), QStringLiteral("save-replay")},
+	};
+	return StreamUP::Kit::IconPath(kOldNames.value(iconName, iconName));
 }
 
 bool IsOBSThemeDark()

@@ -36,6 +36,12 @@ bool SearchStringInFile(const QString &filePath, const QString &searchString);
 QString GetPlatformURL(const QString &windowsURL, const QString &macURL, 
                       const QString &linuxURL, const QString &generalURL);
 
+/**
+ * True for http and https links with a host. Links read from a product file
+ * must pass this before they are opened: any other scheme can start a program.
+ */
+bool IsWebUrl(const QString &url);
+
 } // namespace StringUtils
 } // namespace StreamUP
 

@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 namespace StreamUP {
@@ -666,6 +667,20 @@ QJsonObject OverlayState(const Overlay &o)
 			   {"snapshot", SnapshotToJson(o)}};
 }
 
+// A value this control already held. An end of the range that still waits for
+// the OBS setting's own (see ResolveAutoRange) does not cut it.
+QJsonValue KeptValue(const Control &c, const QJsonValue &in)
+{
+	if (!c.autoMin && !c.autoMax)
+		return NormaliseValue(c, in);
+	Control open = c;
+	if (open.autoMin)
+		open.min = std::numeric_limits<double>::lowest();
+	if (open.autoMax)
+		open.max = std::numeric_limits<double>::max();
+	return NormaliseValue(open, in);
+}
+
 void RestoreOverlayState(Overlay &o, const QJsonObject &state)
 {
 	const QJsonObject controls = state.value("controls").toObject();
@@ -674,7 +689,7 @@ void RestoreOverlayState(Overlay &o, const QJsonObject &state)
 			const QJsonObject cj = controls.value(c.id).toObject();
 			if (cj.isEmpty())
 				continue;
-			const QJsonValue v = NormaliseValue(c, cj.value("value"));
+			const QJsonValue v = KeptValue(c, cj.value("value"));
 			if (!v.isUndefined())
 				c.value = v;
 			c.applied = cj.value("applied").toBool(false);
@@ -714,7 +729,7 @@ void CarryOver(Overlay &fresh, const Overlay &old)
 						oldControl = &oc;
 			if (!oldControl)
 				continue;
-			const QJsonValue v = NormaliseValue(c, oldControl->value);
+			const QJsonValue v = KeptValue(c, oldControl->value);
 			if (!v.isUndefined())
 				c.value = v;
 			c.applied = oldControl->applied;
@@ -874,6 +889,14 @@ void ResolveAutoRange(Control &c)
 	}
 }
 
+// Looks up the real range before a value outside the provisional one is cut.
+void ResolveRangeFor(Control &c, const QJsonValue &in)
+{
+	const double v = in.isString() ? in.toString().toDouble() : in.toDouble();
+	if (v < c.min || v > c.max)
+		ResolveAutoRange(c);
+}
+
 ControlInfo MakeInfo(Overlay &o, Control &c)
 {
 	// A font's Bold and Size added after the product was installed have not
@@ -1031,6 +1054,9 @@ void OnSaveLoad(obs_data_t *moduleData, bool saving, void *)
 
 void OnFrontendEvent(enum obs_frontend_event event, void *)
 {
+	// Sent before the old collection is saved.
+	if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING)
+		emit g_notifier->collectionChanging();
 	// OBS saves the collection before either of these, so clearing is safe.
 	if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP || event == OBS_FRONTEND_EVENT_EXIT) {
 		{
@@ -1178,6 +1204,7 @@ bool SetControlValue(const QString &overlayId, const QString &controlId, const Q
 				*error = QString("\"%1\" has no control \"%2\".").arg(o->name, controlId);
 			return false;
 		}
+		ResolveRangeFor(*c, value);
 		const QJsonValue v = NormaliseValue(*c, value);
 		if (v.isUndefined()) {
 			if (error)
@@ -1286,6 +1313,7 @@ bool ApplyPreset(const QString &overlayId, const QString &presetName, QString *e
 			Control *c = FindControl(*o, it.key());
 			if (!c)
 				continue;
+			ResolveRangeFor(*c, it.value());
 			const QJsonValue v = NormaliseValue(*c, it.value());
 			if (v.isUndefined())
 				continue;
@@ -1431,7 +1459,9 @@ QStringList SyncFromSources(const QString &overlayId)
 				Binding &b = c.bindings.first();
 				if (!BindingDrifted(b, c))
 					continue;
-				const QJsonValue v = NormaliseValue(c, ReadBack(b, c));
+				const QJsonValue live = ReadBack(b, c);
+				ResolveRangeFor(c, live);
+				const QJsonValue v = NormaliseValue(c, live);
 				if (v.isUndefined() || v == c.value)
 					continue;
 				c.value = v;

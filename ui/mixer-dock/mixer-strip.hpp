@@ -7,8 +7,8 @@
 // of widgets carrying OBS's class names (mixer-native-widgets.hpp). The active
 // theme therefore styles it exactly as it styles the native mixer.
 //
-// The strip holds a strong reference to its source for as long as it exists,
-// so the source's signal handler is always alive when the strip disconnects
+// The strip holds a strong reference to its source until it is deleted or told
+// to let go, so the source's signal handler is always alive when the strip disconnects
 // from it. The dock deletes strips as soon as a source is removed and before
 // OBS clears a collection, so the reference never keeps a source alive past
 // the point OBS expects it gone.
@@ -33,6 +33,10 @@ class MixerStrip : public ::VolumeControl {
 public:
 	MixerStrip(obs_source_t *source, bool vertical, QWidget *parent = nullptr);
 	~MixerStrip() override;
+
+	// Gives the source back early, for a strip that is off the mixer but
+	// cannot be deleted yet. It does nothing from then on.
+	void letGoOfSource();
 
 	const QString &uuid() const { return m_uuid; }
 	obs_source_t *source() const { return m_source; }

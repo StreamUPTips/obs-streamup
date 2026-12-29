@@ -58,6 +58,7 @@ private:
 	std::atomic<bool> m_iconsQueued{false};
 	std::atomic<bool> m_visibilityQueued{false};
 	obs_source_t *m_connectedScene = nullptr;
+	obs_source_t *m_selectionScene = nullptr; // the preview scene, when it is not the one above
 
 	void applyFileIconToButton(QPushButton *button, const QString &filePath);
 	Q_INVOKABLE void updateButtonIcons();
@@ -68,6 +69,7 @@ private:
 	void setupObsSignals();
 	void connectSceneSignals();
 	void disconnectSceneSignals();
+	void hookScene(obs_source_t *scene, bool connect);
 	void updateToolVisibility();
 	void showContextMenu(const QPoint& position);
 

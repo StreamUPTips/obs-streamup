@@ -39,8 +39,30 @@
 - **Toolbar Icon Picker.** Its tabs no longer overlap.
 - **Mixer Layout.** This tweak now leaves horizontal mixers alone.
 - **Narrow Mixer.** The StreamUP Mixer can now be made less than half as wide as before.
+- **Advanced Audio Button.** The mixer's cog could turn black when you resized the dock, so you couldn't see it on a dark theme.
+- **The Mixer On OBS 31.** Buttons and menus showed code names like `Basic.AudioMixer.Options`, and the monitoring and layout buttons were blank. They all show properly now.
 - **Refreshing Cameras Over WebSocket.** `RefreshAllVideoCaptureDevices` turned your cameras off and never turned them back on.
 - **WebSocket Commands.** The window now lists grouping, showing and hiding the sources you have selected, and checking whether sources are locked.
+- **Adjustment Layer.** Hide Originals could show sources you'd hidden yourself. It now only puts back what it hid, and hidden media keeps playing.
+- **Studio Mode.** Clicking a scene in Favourites, Recent or your own tabs now only previews it, and double-clicking sends it live, the same as the Scenes tab. Duplicating a scene no longer puts the copy live.
+- **Tools In Studio Mode.** The selected source tools and hotkeys now work on the scene you're previewing.
+- **Deleting A Folder.** It could freeze or crash OBS. The scenes inside are always kept.
+- **Folder Names.** A name made only of spaces could crash OBS.
+- **Hidden Scenes.** They no longer carry over into another scene collection.
+- **Collection Names.** A collection with `?`, `:` or `/` in its name now keeps its folders and tabs.
+- **A Locked Scene Organiser.** The keyboard can't rename or delete while it's locked.
+- **Hotkeys.** F13 to F24, the number pad, punctuation and Shift with a number all work. Before, they could wipe the hotkey you had.
+- **Restore.** If a file couldn't be put back, every later close of OBS could write the old backup over your newer scenes. It now tries once more, then tells you.
+- **Restore And Close OBS.** The button now closes OBS, as it says.
+- **Themes In A Restore.** Restoring on a new computer now brings your themes too.
+- **What Backups Save.** They now include masks, LUTs, image slideshows and VLC playlists, and leave out your WebSocket password unless you choose to include logins.
+- **Settings Kept Safe.** If OBS closes part way through a save, StreamUP goes back to your last good settings instead of starting again.
+- **Changing Theme.** Leaving the StreamUP theme could remove the buttons in Aitum's docks.
+- **Turning Multi-Dock Off.** Its docks go back to OBS instead of disappearing.
+- **Toolbar Edits.** They're saved if OBS closes before you press Done.
+- **Installing A Damaged File.** StreamUP now tells you it couldn't install it, instead of saying Installed.
+- **Plugins Window.** Checking again no longer opens a second window.
+- **Icon Picker.** Icons that didn't exist no longer show as blanks.
 - **Help Links.** The Documentation buttons open docs.streamup.tips.
 
 ---

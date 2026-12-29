@@ -27,15 +27,6 @@ namespace su = StreamUP::UIStyles;
 
 namespace StreamUP {
 
-static const QString ICON_BUTTON_STYLESHEET = QString(
-    "QToolButton { border: 2px solid transparent; border-radius: 4px; }"
-    "QToolButton:checked { border: 2px solid %1; background-color: %2; }"
-    "QToolButton:hover { border: 2px solid %3; background-color: %4; }"
-).arg(Colors::PRIMARY_COLOR,
-     "rgba(0,118,223,0.3)",
-     Colors::PRIMARY_HOVER,
-     Colors::BORDER_SUBTLE);
-
 IconSelectorDialog::IconSelectorDialog(const QString& currentIcon,
                                       const QString& currentCustomIcon,
                                       bool useCustomIconFlag,
@@ -281,104 +272,8 @@ void IconSelectorDialog::populateOBSIcons() {
 
 
 void IconSelectorDialog::populateCommonIcons() {
-    // Use standard Qt icons that are guaranteed to exist
-    struct IconMapping {
-        QStyle::StandardPixmap pixmap;
-        QString name;
-        QString displayName;
-    };
-    
-    QList<IconMapping> standardIcons = {
-        // Media controls
-        {QStyle::SP_MediaPlay, "play", "Play"},
-        {QStyle::SP_MediaStop, "stop", "Stop"},
-        {QStyle::SP_MediaPause, "pause", "Pause"},
-        {QStyle::SP_MediaSkipForward, "skip-forward", "Skip Forward"},
-        {QStyle::SP_MediaSkipBackward, "skip-backward", "Skip Backward"},
-        {QStyle::SP_MediaSeekForward, "seek-forward", "Seek Forward"},
-        {QStyle::SP_MediaSeekBackward, "seek-backward", "Seek Backward"},
-        {QStyle::SP_MediaVolume, "volume", "Volume"},
-        {QStyle::SP_MediaVolumeMuted, "volume-muted", "Volume Muted"},
-        
-        // Dialog buttons
-        {QStyle::SP_DialogSaveButton, "save", "Save"},
-        {QStyle::SP_DialogOpenButton, "open", "Open"},
-        {QStyle::SP_DialogCloseButton, "close", "Close"},
-        {QStyle::SP_DialogOkButton, "ok", "OK"},
-        {QStyle::SP_DialogCancelButton, "cancel", "Cancel"},
-        {QStyle::SP_DialogApplyButton, "apply", "Apply"},
-        {QStyle::SP_DialogResetButton, "reset", "Reset"},
-        {QStyle::SP_DialogHelpButton, "help", "Help"},
-        
-        // Navigation arrows
-        {QStyle::SP_ArrowUp, "up", "Up"},
-        {QStyle::SP_ArrowDown, "down", "Down"},
-        {QStyle::SP_ArrowLeft, "left", "Left"},
-        {QStyle::SP_ArrowRight, "right", "Right"},
-        
-        // File/Folder icons
-        {QStyle::SP_ComputerIcon, "computer", "Computer"},
-        {QStyle::SP_DirIcon, "folder", "Folder"},
-        {QStyle::SP_FileIcon, "file", "File"},
-        {QStyle::SP_DirClosedIcon, "folder-closed", "Folder Closed"},
-        {QStyle::SP_DirOpenIcon, "folder-open", "Folder Open"},
-        {QStyle::SP_DriveHDIcon, "drive", "Hard Drive"},
-        {QStyle::SP_DriveCDIcon, "cd", "CD Drive"},
-        {QStyle::SP_DriveNetIcon, "network", "Network Drive"},
-        
-        // System icons
-        {QStyle::SP_BrowserReload, "refresh", "Refresh"},
-        {QStyle::SP_TrashIcon, "trash", "Trash"},
-        {QStyle::SP_DesktopIcon, "desktop", "Desktop"},
-        {QStyle::SP_TitleBarMenuButton, "menu", "Menu"},
-        {QStyle::SP_TitleBarMinButton, "minimize", "Minimize"},
-        {QStyle::SP_TitleBarMaxButton, "maximize", "Maximize"},
-        {QStyle::SP_TitleBarCloseButton, "window-close", "Close Window"},
-        
-        // Message icons
-        {QStyle::SP_MessageBoxInformation, "info", "Information"},
-        {QStyle::SP_MessageBoxWarning, "warning", "Warning"},
-        {QStyle::SP_MessageBoxCritical, "error", "Error"},
-        {QStyle::SP_MessageBoxQuestion, "question", "Question"}
-    };
-    
     int row = 0, col = 0;
-    
-    // Add Qt standard icons
-    for (const IconMapping& iconMapping : standardIcons) {
-        commonIcons.append({iconMapping.name, iconMapping.displayName});
 
-        QToolButton* button = new QToolButton();
-        button->setFixedSize(StreamUP::UIStyles::S(BUTTON_SIZE), StreamUP::UIStyles::S(BUTTON_SIZE));
-        button->setIconSize(QSize(StreamUP::UIStyles::S(ICON_SIZE), StreamUP::UIStyles::S(ICON_SIZE)));
-        button->setCheckable(true);
-        button->setAutoRaise(true);
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-        QIcon icon = QApplication::style()->standardIcon(iconMapping.pixmap);
-        button->setIcon(icon);
-        button->setToolTip(iconMapping.displayName);
-
-        button->setProperty("iconPath", iconMapping.name);
-        button->setProperty("category", "common");
-
-        // Add styling to make selection more visible
-        button->setStyleSheet(StreamUP::UIStyles::scale_qss(
-            ICON_BUTTON_STYLESHEET
-        ));
-
-        iconButtonGroup->addButton(button);
-        connect(button, &QToolButton::clicked, this, &IconSelectorDialog::onIconButtonClicked);
-
-        commonIconsLayout->addWidget(button, row, col);
-        
-        col++;
-        if (col >= GRID_COLUMNS) {
-            col = 0;
-            row++;
-        }
-    }
-    
     // Add StreamUP plugin icons from Qt resources
     // StreamUP icons are embedded as Qt resources using ":images/icons/..." paths
     
@@ -403,8 +298,8 @@ void IconSelectorDialog::populateCommonIcons() {
         if (QFile::exists(resourcePath)) {
             QString displayName = getIconDisplayName(iconName);
             
-            obsIcons.append({resourcePath, displayName});
-            createIconButton(resourcePath, displayName, obsIconsLayout, row, col, "streamup");
+            commonIcons.append({resourcePath, displayName});
+            createIconButton(resourcePath, displayName, commonIconsLayout, row, col, "streamup");
         }
     }
     
@@ -422,14 +317,14 @@ void IconSelectorDialog::populateCommonIcons() {
         if (QFile::exists(resourcePath)) {
             QString displayName = getIconDisplayName(iconName);
             
-            obsIcons.append({resourcePath, displayName});
-            createIconButton(resourcePath, displayName, obsIconsLayout, row, col, "streamup");
+            commonIcons.append({resourcePath, displayName});
+            createIconButton(resourcePath, displayName, commonIconsLayout, row, col, "streamup");
         }
     }
     
     
     // Add some spacing at the end
-    obsIconsLayout->setRowStretch(row + 1, 1);
+    commonIconsLayout->setRowStretch(row + 1, 1);
 }
 
 void IconSelectorDialog::createIconButton(const QString& iconPath, const QString& iconName, QGridLayout* layout, int& row, int& col, const QString& category) {

@@ -1,9 +1,12 @@
 #pragma once
 
 #include <obs.h>
+#include <obs.hpp>
 #include <graphics/graphics.h>
 #include <util/threading.h>
 
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -14,6 +17,19 @@ enum FilterMode {
 	FILTER_MODE_ALL_BELOW = 0,
 	FILTER_MODE_INCLUDE_LIST = 1,
 	FILTER_MODE_EXCLUDE_LIST = 2,
+};
+
+// A scene this layer is in, and the group in it when it sits inside one.
+struct LayerParent {
+	OBSSource scene;
+	OBSSceneItem group;
+};
+
+// An item Hide Originals is looking after.
+struct HiddenItem {
+	OBSSceneItem item;
+	obs_source_t *held = nullptr; // Kept running by the layer (a reference)
+	bool ours = true;             // False once the user switched it back on
 };
 
 struct AdjustmentLayerData {
@@ -47,17 +63,29 @@ struct AdjustmentLayerData {
 	std::vector<std::string> render_filter_sources;
 	bool settings_dirty;
 
-	// Parent scene cache (refreshed each tick)
-	obs_scene_t *cached_parent_scene;
-	obs_sceneitem_t *cached_parent_group; // Non-null if inside a group
-	bool parent_cache_valid;
+	// What Hide Originals has hidden. Only touched on the graphics thread
+	// (and in Destroy). The held sources are also listed on their own, as
+	// OBS asks for them from any thread.
+	std::vector<HiddenItem> hidden_items;
+	std::mutex held_mutex;
+	std::vector<obs_source_t *> held_sources;
 
-	// Hide-originals tracking: IDs of items we programmatically hid
-	std::vector<int64_t> actively_hidden_ids;
-	bool items_collected_in_tick;
+	// The id written into item markers, and the one this layer was saved
+	// under (they differ when a collection is loaded under new ids).
+	std::string marker_layer;
+	std::string previous_layer;
+	std::atomic<bool> loaded{false};
 
-	// Reusable collection buffer (avoids per-frame heap allocation)
-	std::vector<obs_sceneitem_t *> collected_items;
+	// Frames left in which stray markers are looked for
+	std::atomic<bool> rescan_requested{false};
+	int rescan_ticks = 0;
+
+	// Saved by a version without markers: claim its hidden items once
+	std::atomic<bool> adopt_legacy{false};
+	float adopt_legacy_wait = 0.0f;
+
+	// What to draw this frame, with a reference on each item
+	std::vector<OBSSceneItem> collected_items;
 };
 
 void Register();

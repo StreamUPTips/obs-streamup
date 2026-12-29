@@ -3,10 +3,38 @@
 #include "../version.h"
 #include <curl/curl.h>
 #include <pthread.h>
+#include <atomic>
 #include <obs-module.h>
 
 namespace StreamUP {  
 namespace HttpClient {
+
+static std::atomic<bool> g_cancelled{false};
+
+void CancelAll()
+{
+    g_cancelled = true;
+}
+
+bool IsCancelled()
+{
+    return g_cancelled;
+}
+
+// curl calls this about once a second even while nothing arrives. Returning
+// non-zero ends the request.
+static int ProgressCallback(void* handle, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+    if (!g_cancelled)
+        return 0;
+#if LIBCURL_VERSION_NUM >= 0x075700
+    // Without this curl waits for a stuck DNS lookup before it returns.
+    curl_easy_setopt(static_cast<CURL*>(handle), CURLOPT_QUICK_EXIT, 1L);
+#else
+    (void)handle;
+#endif
+    return 1;
+}
 
 size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* out)
 {
@@ -17,6 +45,9 @@ size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* out
 
 bool MakeGetRequest(const std::string& url, std::string& response)
 {
+    if (g_cancelled)
+        return false;
+
     CURL* curl = curl_easy_init();
     if (!curl) {
         StreamUP::DebugLogger::LogError("HttpClient", "Failed to initialize curl");
@@ -35,6 +66,10 @@ bool MakeGetRequest(const std::string& url, std::string& response)
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ProgressCallback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, curl);
     
     CURLcode res = curl_easy_perform(curl);
     
@@ -62,7 +97,8 @@ void* AsyncRequestThread(void* arg)
     bool success = MakeGetRequest(asyncData->url, response);
     
     // Call the callback with the results
-    asyncData->callback(asyncData->url, response, success);
+    if (!g_cancelled)
+        asyncData->callback(asyncData->url, response, success);
     
     // Clean up
     delete asyncData;

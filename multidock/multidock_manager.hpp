@@ -116,6 +116,9 @@ public:
      */
     void RetryFailedRestorations();
 
+    // Takes back captured docks that OBS deleted and made again.
+    void RestoreRemadeDocks();
+
     // Lets the MultiDocks settle, then stops holding their layouts.
     void EndLayoutHolds();
 

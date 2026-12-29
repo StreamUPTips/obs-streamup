@@ -736,12 +736,31 @@ void LayoutPage::write(const QJsonObject &partial)
 {
 	for (auto it = partial.begin(); it != partial.end(); ++it)
 		m_pending[it.key()] = it.value();
+	mergePending();
 	if (!m_flushTimer->isActive()) {
 		flushWrite();
 		m_flushTimer->start();
 	}
 	// The window refreshes every page from the notifier; this page's own
 	// fields follow on that refresh.
+}
+
+// Keeps this page's copy of the part up to date with what it has written, so
+// a held arrow key steps on from the last step and not from the last refresh.
+void LayoutPage::mergePending()
+{
+	if (m_pending.isEmpty())
+		return;
+	for (oc::GroupInfo &g : m_info.groups) {
+		for (oc::ControlInfo &c : g.controls) {
+			if (c.id != m_selected)
+				continue;
+			QJsonObject v = c.value.toObject();
+			for (auto it = m_pending.constBegin(); it != m_pending.constEnd(); ++it)
+				v[it.key()] = it.value();
+			c.value = v;
+		}
+	}
 }
 
 bool LayoutPage::flushWrite()
@@ -758,6 +777,7 @@ bool LayoutPage::flushWrite()
 void LayoutPage::refresh(const oc::OverlayInfo &info)
 {
 	m_info = info;
+	mergePending();
 	showSelected();
 }
 

@@ -46,6 +46,7 @@ private:
 	void selectPart(const QString &id);
 	void showSelected();
 	void write(const QJsonObject &partial);
+	void mergePending();
 	bool flushWrite();
 	void showScene(bool show);
 	const OverlayControls::ControlInfo *part(const QString &id) const;

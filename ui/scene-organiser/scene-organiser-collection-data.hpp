@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 // Carries the Scene Organiser's per-collection layout inside the scene
 // collection file itself, so it travels with the collection.
 //
@@ -18,6 +20,17 @@ namespace CollectionData {
 
 void Register();
 void Unregister();
+
+// Where a per-collection settings file is written:
+// <dir>/<configKey>_<collection>_<suffix>. Collection names can hold characters
+// that file names cannot, so those are escaped. Any other name is used as is.
+QString SettingsFilePath(const QString &dir, const QString &configKey, const QString &collection,
+                         const QString &suffix);
+
+// Where to read that file from: the path above, or the unescaped name older
+// versions used when only that one exists.
+QString ExistingSettingsFilePath(const QString &dir, const QString &configKey, const QString &collection,
+                                 const QString &suffix);
 
 } // namespace CollectionData
 } // namespace SceneOrganiser

@@ -125,13 +125,15 @@ bool HasPending();
 
 /**
  * Apply a staged restore. Called from obs_module_unload, which runs after OBS
- * has written its final state, so nothing overwrites what we put down.
+ * has written its final state, so nothing overwrites what we put down. Only
+ * does anything for a restore staged in this session.
  */
 void ApplyPending();
 
 /**
  * Check a restore that was applied at the last shutdown, finishing anything
  * incomplete. Called from obs_module_load, before OBS reads scene collections.
+ * This is the last try: whatever still fails is reported and dropped.
  */
 void VerifyPending();
 

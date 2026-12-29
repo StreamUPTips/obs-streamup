@@ -174,6 +174,9 @@ signals:
 	void overlaysChanged();
 	void controlChanged(const QString &overlayId, const QString &controlId);
 	void overlayReset(const QString &overlayId);
+	// The scene collection is about to be saved and closed: finish or undo
+	// anything still in hand.
+	void collectionChanging();
 };
 
 Notifier *GetNotifier();

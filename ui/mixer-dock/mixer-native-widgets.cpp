@@ -14,6 +14,7 @@
 
 #include <QApplication>
 #include <QEvent>
+#include <QFile>
 #include <QFocusEvent>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -939,6 +940,18 @@ void MixerSlider::paintEvent(QPaintEvent *event)
 // ============================================================================
 // StyleClass (idian equivalents)
 // ============================================================================
+
+bool obsHasIcon(const QString &name)
+{
+	return QFile::exists(QStringLiteral(":/res/images/%1.svg").arg(name));
+}
+
+QIcon obsIcon(const QString &name)
+{
+	return QIcon((obsHasIcon(name) ? QStringLiteral(":/res/images/%1.svg")
+				       : QStringLiteral(":/images/icons/ui/mixer-%1.svg"))
+			     .arg(name));
+}
 
 namespace StyleClass {
 

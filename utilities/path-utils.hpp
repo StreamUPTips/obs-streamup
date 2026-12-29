@@ -44,6 +44,13 @@ char* GetOBSLogPath();
  */
 char* GetOBSConfigPath(const char* relativePath);
 
+/**
+ * Put a finished file in place of another in one step. The old file is only
+ * lost once the new one is there; on failure it is kept.
+ * @return bool True if "to" is now the new file
+ */
+bool MoveIntoPlace(const QString &from, const QString &to);
+
 } // namespace PathUtils
 } // namespace StreamUP
 

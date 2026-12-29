@@ -297,6 +297,10 @@ public:
 						 m_changedControls.insert(controlId);
 					 m_refreshTimer->start();
 				 });
+		QObject::connect(n, &oc::Notifier::collectionChanging, this, [this]() {
+			flushTyping();
+			flushWrites();
+		});
 		QObject::connect(n, &oc::Notifier::overlayReset, this, [this](const QString &overlayId) {
 			if (overlayId == m_id)
 				refreshAll();
@@ -330,7 +334,9 @@ public:
 
 	~OverlayPanel() override
 	{
-		// The last step of a drag may still be waiting on the throttle.
+		// The last step of a drag may still be waiting on the throttle, and
+		// the last words typed on their timer.
+		flushTyping();
 		flushWrites();
 	}
 
@@ -900,11 +906,16 @@ private:
 			timer->setSingleShot(true);
 			timer->setInterval(450);
 			QPlainTextEdit *edit = row.area;
-			QObject::connect(edit, &QPlainTextEdit::textChanged, timer, [this, timer]() {
-				if (!m_updating)
-					timer->start();
+			QObject::connect(edit, &QPlainTextEdit::textChanged, timer, [this, id, timer]() {
+				if (m_updating)
+					return;
+				m_typed.insert(id);
+				timer->start();
 			});
-			QObject::connect(timer, &QTimer::timeout, this, [this, id, edit]() { write(id, edit->toPlainText()); });
+			QObject::connect(timer, &QTimer::timeout, this, [this, id, edit]() {
+				if (m_typed.remove(id))
+					write(id, edit->toPlainText());
+			});
 			break;
 		}
 		case oc::ControlType::Font: {
@@ -1160,6 +1171,14 @@ private:
 		}
 	}
 
+	// Text areas write a moment after the last key; this writes them now.
+	void flushTyping()
+	{
+		for (const QString &id : std::exchange(m_typed, {}))
+			if (QPlainTextEdit *area = m_rows.value(id).area)
+				write(id, area->toPlainText());
+	}
+
 	// Returns whether anything was written.
 	bool flushWrites()
 	{
@@ -1238,15 +1257,23 @@ private:
 		// colour never sticks. An open panel hears about it through the
 		// notifier like any other change.
 		const QString overlay = m_id;
-		QObject::connect(sh.dialog, &QObject::destroyed, qApp, [self, overlay, controlId, before, wasApplied, accepted]() {
+		const auto revert = [self, overlay, controlId, before, wasApplied, accepted]() {
 			if (*accepted)
 				return;
+			*accepted = true; // settled: runs once
 			if (self)
 				self->dropPending(controlId);
 			if (wasApplied)
 				oc::SetControlValue(overlay, controlId, before);
 			else
 				oc::ResetControl(overlay, controlId);
+		};
+		QObject::connect(sh.dialog, &QObject::destroyed, qApp, revert);
+		// Before a collection is saved and closed, while there is still
+		// something to put back.
+		QObject::connect(oc::GetNotifier(), &oc::Notifier::collectionChanging, sh.dialog, [revert, dlg = sh.dialog]() {
+			revert();
+			dlg->close();
 		});
 		// Closing the panel closes its picker, which reverts through the above.
 		QPointer<su::ShadowDialog> picker(sh.dialog);
@@ -1391,6 +1418,7 @@ private:
 	QTimer *m_refreshTimer = nullptr;
 	QHash<QString, QJsonValue> m_pending;
 	QSet<QString> m_changedControls;
+	QSet<QString> m_typed; // text areas typed in and not written yet
 };
 
 QHash<QString, QPointer<OverlayPanel>> &OpenPanels()

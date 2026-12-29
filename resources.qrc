@@ -19,6 +19,12 @@
 		<file>images/icons/ui/status-message-light.svg</file>
 		<file>images/icons/ui/status-message-dark.svg</file>
 
+		<!-- Mixer icons OBS 31 does not have -->
+		<file>images/icons/ui/mixer-headphones.svg</file>
+		<file>images/icons/ui/mixer-headphones-off.svg</file>
+		<file>images/icons/ui/mixer-layout-horizontal.svg</file>
+		<file>images/icons/ui/mixer-layout-vertical.svg</file>
+
 		<!-- Plugin Shortcut Icons -->
 		<file>images/icons/ui/plugin-pick-dark.svg</file>
 		<file>images/icons/ui/plugin-pick-light.svg</file>

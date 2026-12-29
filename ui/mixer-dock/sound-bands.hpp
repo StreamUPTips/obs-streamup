@@ -8,6 +8,7 @@
 #include <obs.h>
 
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 #include <array>
@@ -72,9 +73,10 @@ private:
 // one does not flicker.
 BandVerdict judgeBand(const SoundBand &band, float level, BandVerdict previous);
 
-// The window that lists every audio source with its band. changed(uuid) runs
-// after each edit; edits apply straight away.
-QWidget *openSoundBandsWindow(QWidget *parent, std::function<void(const QString &uuid)> changed);
+// The window that lists these audio sources with their bands. changed(uuid)
+// runs after each edit; edits apply straight away.
+QWidget *openSoundBandsWindow(QWidget *parent, const QStringList &uuids,
+			      std::function<void(const QString &uuid)> changed);
 
 } // namespace Mixer
 } // namespace StreamUP

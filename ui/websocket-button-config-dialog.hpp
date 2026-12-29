@@ -102,6 +102,9 @@ private:
 	QLabel *jsonErrorLabel;
 	QLabel *noArgumentsLabel;
 	QVector<ArgField> argFields;
+	bool rawForced = false; // raw JSON is on because the request has no fields, not by choice
+	int argsSource = 0;     // the request the arguments were typed for
+	QString argsRequest;
 
 	// Icon
 	QLabel *iconPreview;

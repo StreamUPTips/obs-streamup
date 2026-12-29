@@ -2,6 +2,7 @@
 #include "source-icon.hpp"
 #include "version.h"
 #include "../ui/source-picker.hpp"
+#include <streamup/monitoring-compat.hpp>
 
 #include <obs.h>
 #include <obs.hpp>
@@ -480,7 +481,7 @@ static void ChildSound(void *data, obs_source_t *child, const audio_data *audio,
 	const uint64_t off = now > audio->timestamp ? now - audio->timestamp : audio->timestamp - now;
 	const bool late = off >= (h->late ? LATE_OVER_NS : LATE_NS) && h->canTap &&
 			  obs_source_get_audio_mixers(child) != 0 &&
-			  obs_source_get_monitoring_type(child) != OBS_MONITORING_TYPE_MONITOR_ONLY;
+			  StreamUP::MonitoringCompat::get_type(child) != OBS_MONITORING_TYPE_MONITOR_ONLY;
 	h->late = late;
 	if (late)
 		return;

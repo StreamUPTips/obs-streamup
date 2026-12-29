@@ -261,6 +261,7 @@ static void CenterVolumeControlContent(QWidget* volumeControl)
 
 // Forward declaration
 static QString GetFullSourceName(const QString& elidedText);
+static QString FullNameOf(const QAbstractButton* button, const QString& shown);
 
 /**
  * @brief Event filter for VolumeName buttons to maintain full text and word wrap
@@ -288,10 +289,16 @@ protected:
                     if (m_label) {
                         QString currentText = m_label->text();
 
+                        // The button knows its own name, renames included
+                        const QString buttonName = FullNameOf(qobject_cast<QAbstractButton*>(parent()), currentText);
+                        if (!buttonName.isEmpty()) {
+                            m_cachedName = buttonName;
+                        }
+
                         // Only re-lookup if text changed significantly (possible rename)
                         // If it's just elided version of our cached name, use cache
                         bool needsLookup = false;
-                        if (!m_cachedName.isEmpty() && !currentText.startsWith(m_cachedName.left(5))) {
+                        if (buttonName.isEmpty() && !m_cachedName.isEmpty() && !currentText.startsWith(m_cachedName.left(5))) {
                             // Text prefix changed - might be a rename
                             needsLookup = true;
                         }
@@ -394,6 +401,25 @@ static QString GetFullSourceName(const QString& elidedText)
     }
 
     return data.match;
+}
+
+/**
+ * @brief The full name a VolumeName button holds, or empty when it holds none
+ *
+ * OBS keeps the whole name as the button's own text and shortens only the label
+ * inside it. Checked against what is shown, in case an OBS version does not.
+ */
+static QString FullNameOf(const QAbstractButton* button, const QString& shown)
+{
+    const QString name = button ? button->text() : QString();
+    if (name.isEmpty() || name == shown) {
+        return name;
+    }
+    const qsizetype cut = shown.indexOf(QChar(0x2026));
+    if (cut < 0 || !name.startsWith(shown.left(cut)) || !name.endsWith(shown.mid(cut + 1))) {
+        return QString();
+    }
+    return name;
 }
 
 /**
@@ -553,7 +579,10 @@ static void EnableMultiLineName(QWidget* volumeControl)
                 QString currentText = nameLabel->text();
 
                 // Get the full source name by looking it up from OBS
-                QString fullName = GetFullSourceName(currentText);
+                QString fullName = FullNameOf(button, currentText);
+                if (fullName.isEmpty()) {
+                    fullName = GetFullSourceName(currentText);
+                }
 
                 // Enable word wrap
                 nameLabel->setWordWrap(true);

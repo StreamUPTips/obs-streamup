@@ -1,10 +1,9 @@
 #include "path-utils.hpp"
 #include <streamup/debug-logger.hpp>
-#include <filesystem>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
-#include <cstdlib>
 #include <cstring>
 #include <obs-module.h>
 #include <util/platform.h>
@@ -25,14 +24,7 @@ namespace PathUtils {
 QString GetLocalAppDataPath()
 {
 #ifdef _WIN32
-	char *buf = nullptr;
-	size_t sz = 0;
-	if (_dupenv_s(&buf, &sz, "LOCALAPPDATA") == 0 && buf != nullptr) {
-		QString path = QString::fromLocal8Bit(buf);
-		free(buf);
-		return path;
-	}
-	return QString();
+	return qEnvironmentVariable("LOCALAPPDATA");
 #else
 	return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 #endif
@@ -63,21 +55,7 @@ QString GetMostRecentFile(const QString &directoryPath, const QString &filePatte
 
 std::string GetMostRecentTxtFile(const std::string &directoryPath)
 {
-	auto it = std::filesystem::directory_iterator(directoryPath);
-	auto last_write_time = std::filesystem::file_time_type::min();
-	std::filesystem::directory_entry newest_file;
-
-	for (const auto &entry : it) {
-		if (entry.is_regular_file() && entry.path().extension() == ".txt") {
-			auto current_write_time = entry.last_write_time();
-			if (current_write_time > last_write_time) {
-				last_write_time = current_write_time;
-				newest_file = entry;
-			}
-		}
-	}
-
-	return newest_file.path().string();
+	return GetMostRecentFile(QString::fromStdString(directoryPath), QStringLiteral("*.txt")).toStdString();
 }
 
 char* GetOBSLogPath()
@@ -132,12 +110,12 @@ char* GetOBSLogPath()
 	if (path_abs) {
 		StreamUP::DebugLogger::LogDebugFormat("PathUtils", "Log Path Discovery", "Path: %s", path_abs);
 
-		// Use std::filesystem to check if the path exists
-		std::string path_abs_str(path_abs);
-		bool path_exists = std::filesystem::exists(path_abs_str);
-		if (path_exists) {
-			std::filesystem::directory_iterator dir(path_abs_str);
-			if (dir == std::filesystem::directory_iterator{}) {
+		// QDir, not std::filesystem: the path is UTF-8, and on Windows
+		// std::filesystem reads it in the system code page and throws on
+		// names that are not valid there (many Korean and Chinese users).
+		const QDir dir(QString::fromUtf8(path_abs));
+		if (dir.exists()) {
+			if (dir.isEmpty()) {
 				// The directory is empty
 				StreamUP::DebugLogger::LogDebug("PathUtils", "Log Path Discovery", "OBS doesn't have files in the install directory");
 				bfree(path_abs);
@@ -160,6 +138,30 @@ char* GetOBSLogPath()
 char* GetOBSConfigPath(const char* relativePath)
 {
 	return obs_module_config_path(relativePath);
+}
+
+bool MoveIntoPlace(const QString &from, const QString &to)
+{
+	if (os_safe_replace(to.toUtf8().constData(), from.toUtf8().constData(), nullptr) == 0)
+		return true;
+
+	// Some drives and very long paths need the long way round: set the old
+	// file aside, and put it back if the new one will not go in.
+	const QString aside = to + QStringLiteral(".streamup-old");
+	const bool hadOld = QFile::exists(to);
+	if (hadOld) {
+		QFile::remove(aside);
+		if (!QFile::rename(to, aside))
+			return false;
+	}
+	if (QFile::rename(from, to)) {
+		if (hadOld)
+			QFile::remove(aside);
+		return true;
+	}
+	if (hadOld)
+		QFile::rename(aside, to);
+	return false;
 }
 
 } // namespace PathUtils

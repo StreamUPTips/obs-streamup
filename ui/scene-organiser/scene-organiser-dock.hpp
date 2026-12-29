@@ -4,6 +4,7 @@
 #include <QTreeView>
 #include <QStandardItemModel>
 #include <QStandardItem>
+#include <QPersistentModelIndex>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QContextMenuEvent>
@@ -57,6 +58,23 @@ enum class QuickTabKind {
     Favourites,
     Recent,
     Custom
+};
+
+// The row a context menu was opened on. The menus and dialogs that use it stay
+// open while the tree can be rebuilt underneath them, so this never hands back a
+// row that is gone: it finds the row again by name, or gives nullptr.
+class ContextItem {
+public:
+    ContextItem &operator=(QStandardItem *item);
+    QStandardItem *get() const;
+    operator QStandardItem *() const { return get(); }
+    QStandardItem *operator->() const { return get(); }
+
+private:
+    SceneTreeModel *m_model = nullptr;
+    QPersistentModelIndex m_index;
+    QString m_name;
+    int m_type = 0;
 };
 
 // One entry in a tab's tree: either a folder (with children of its own) or a
@@ -180,6 +198,12 @@ private:
     void updateDragEnabled();
     void updateToolbarState();
     void refreshSceneList();
+    // What a click and a double click on a scene do, the same on every tab.
+    void handleSceneClick(const QString &sceneName);
+    void handleSceneDoubleClick(const QString &sceneName);
+    // True when deleting these scenes would leave the canvas with none. OBS
+    // needs at least one, so this also tells the user.
+    bool refuseLastSceneRemoval(const QStringList &sceneNames);
     void applySortingIfEnabled();
     void sortManually(StreamUP::SettingsManager::SceneSortMethod method, QStandardItem *parent = nullptr);
     void showFolderContextMenu(const QPoint &pos, const QModelIndex &index);
@@ -273,6 +297,9 @@ public:
     void watchVerticalCurrentScene();
     void connectCanvasSignals();
     void disconnectCanvasSignals();
+    // Switching collection replaces the canvas, so the signals have to move to
+    // the new one.
+    void followCurrentCanvas();
     static void OnCanvasSourceAdded(void *data, calldata_t *cd);
     static void OnCanvasSourceRemoved(void *data, calldata_t *cd);
     static void OnCanvasSourceRenamed(void *data, calldata_t *cd);
@@ -280,6 +307,7 @@ public:
     // things this dock stores by name have to follow, or they quietly lose the
     // scene: see renameStoredScene().
     static void OnSourceRenamed(void *data, calldata_t *cd);
+    void followSceneRename(calldata_t *cd);
     // Rewrites a scene's name everywhere this dock keeps one: hidden scenes,
     // recents, favourites and every custom tab.
     void renameStoredScene(const QString &oldName, const QString &newName);
@@ -346,6 +374,11 @@ public:
     QAction *m_backgroundToggleIconsAction;
 
     // Context menu actions for lock state management
+    QAction *m_renameFolderAction = nullptr;
+    QAction *m_renameSceneAction = nullptr;
+    QAction *m_copyFiltersAction = nullptr;
+    QAction *m_pasteFiltersAction = nullptr;
+    QAction *m_multiviewAction = nullptr;
     QAction *m_deleteFolderAction;
     QAction *m_deleteSceneAction;
     QAction *m_sceneMoveUpAction;
@@ -370,7 +403,7 @@ public:
     obs_weak_source_t *m_copyFiltersSource;
 
     // Color management
-    QStandardItem *m_currentContextItem;
+    ContextItem m_currentContextItem;
 
     // Lock state management
     bool m_isLocked;
@@ -436,6 +469,10 @@ public:
     // Repopulates the list behind the current tab.
     void refreshQuickList();
     void onQuickTreeActivated(const QModelIndex &index);
+    void onQuickTreeDoubleClicked(const QModelIndex &index);
+    // Moves the live marker without rebuilding the rows, which would break a
+    // double click in progress.
+    void updateQuickTreeLiveMarker(const QString &liveScene, QStandardItem *parent = nullptr);
     void onQuickTreeContextMenu(const QPoint &pos);
     // Writes the tree widget's current shape back to the tab it belongs to,
     // after a drag or any other edit made in the widget itself.
@@ -451,7 +488,8 @@ public:
 
     // Folder actions on a tab tree.
     void onAddTabFolderClicked();
-    void onRenameTabFolderClicked(QStandardItem *item);
+    // folderPath is a TabRowPath(), looked up again when the dialog is accepted.
+    void onRenameTabFolderClicked(const QString &folderPath, const QString &oldName);
     // Takes rows out of the current tab, folders with their contents.
     void removeTabRows(const QList<QStandardItem *> &rows);
     QList<QStandardItem *> selectedTabRows(QStandardItem *clicked) const;
@@ -575,6 +613,8 @@ public:
     // Whole-layout snapshot / restore, used to back undo and redo.
     QString serialiseLayout();
     void restoreLayout(const QString &json);
+    // Deletes a folder but keeps what is in it, moved out to the top level.
+    void removeFolderKeepingContents(QStandardItem *folder);
     // Removes scene rows the tracking map does not know about, which is what a
     // move that left its original behind produces. Returns how many went.
     int removeUntrackedSceneDuplicates(QStandardItem *parent = nullptr);
@@ -590,6 +630,10 @@ private:
     bool isManagedScene(obs_source_t *source);
     obs_data_array_t *createFolderArray(QStandardItem &parent);
     void loadFolderArray(obs_data_array_t *folder_array, QStandardItem &parent);
+    // Undo snapshots also carry each scene's id, so one taken before a rename
+    // still finds the scene afterwards.
+    void addSceneIds(obs_data_array_t *layout);
+    void updateSceneNamesFromIds(obs_data_array_t *layout);
 
     // DigitOtter-style scene tracking. The map and each row hold their own
     // reference to the scene, so neither has to know when the other lets go.

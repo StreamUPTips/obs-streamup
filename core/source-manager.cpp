@@ -371,11 +371,20 @@ bool ToggleLockAllSources(bool sendNotification)
 }
 
 //-------------------ADDITIONAL HELPER FUNCTIONS-------------------
+obs_source_t *GetSelectionScene()
+{
+	if (obs_frontend_preview_program_mode_active()) {
+		if (obs_source_t *preview = obs_frontend_get_current_preview_scene())
+			return preview;
+	}
+	return obs_frontend_get_current_scene();
+}
+
 // Function to get the currently selected source name
 const char *GetSelectedSourceFromCurrentScene()
 {
-	// Get the current scene source from the frontend
-	obs_source_t *current_scene_source = obs_frontend_get_current_scene();
+	// Get the scene the Sources list shows
+	obs_source_t *current_scene_source = GetSelectionScene();
 	if (!current_scene_source) {
 		return nullptr;
 	}
@@ -408,7 +417,7 @@ const char *GetSelectedSourceFromCurrentScene()
 // Count the selected scene items in the current scene (0, 1, or many)
 int GetSelectedSourceCount()
 {
-	obs_source_t *current_scene_source = obs_frontend_get_current_scene();
+	obs_source_t *current_scene_source = GetSelectionScene();
 	if (!current_scene_source) {
 		return 0;
 	}
@@ -461,8 +470,30 @@ bool IsVideoCaptureDevice(obs_source_t *source)
 }
 
 
+// Only the Windows camera source can be switched on and off by a plugin.
+bool VideoCaptureControlSupported()
+{
+#ifdef _WIN32
+	return true;
+#else
+	return false;
+#endif
+}
+
+static void NotifyVideoCaptureUnsupported()
+{
+	StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Menu.VideoCapture.Root"),
+					     obs_module_text("Feature.VideoCapture.NotifyWindowsOnly"));
+}
+
 bool ActivateAllVideoCaptureDevices(bool sendNotification)
 {
+	if (!VideoCaptureControlSupported()) {
+		if (sendNotification)
+			NotifyVideoCaptureUnsupported();
+		return false;
+	}
+
 	int counts[2] = {0, 0}; // [activated_count, total_count]
 	
 	obs_enum_sources([](void *data, obs_source_t *source) -> bool {
@@ -541,6 +572,12 @@ bool ActivateAllVideoCaptureDevices(bool sendNotification)
 
 bool DeactivateAllVideoCaptureDevices(bool sendNotification)
 {
+	if (!VideoCaptureControlSupported()) {
+		if (sendNotification)
+			NotifyVideoCaptureUnsupported();
+		return false;
+	}
+
 	int counts[2] = {0, 0}; // [deactivated_count, total_count]
 
 	obs_enum_sources([](void *data, obs_source_t *source) -> bool {
@@ -619,6 +656,12 @@ bool DeactivateAllVideoCaptureDevices(bool sendNotification)
 
 bool RefreshAllVideoCaptureDevices(bool sendNotification)
 {
+	if (!VideoCaptureControlSupported()) {
+		if (sendNotification)
+			NotifyVideoCaptureUnsupported();
+		return false;
+	}
+
 	std::vector<obs_source_t*> activeSources;
 	int total_count = 0;
 	
@@ -720,7 +763,7 @@ bool RefreshAllVideoCaptureDevices(bool sendNotification)
 //-------------------GROUP MANAGEMENT FUNCTIONS-------------------
 bool GroupSelectedSources(bool sendNotification)
 {
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	obs_source_t *current_scene = GetSelectionScene();
 	if (!current_scene) {
 		if (sendNotification) {
 			StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Feature.GroupSources.Title"),
@@ -793,7 +836,7 @@ bool GroupSelectedSources(bool sendNotification)
 //-------------------VISIBILITY MANAGEMENT FUNCTIONS-------------------
 bool CheckIfAnySelectedVisible()
 {
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	obs_source_t *current_scene = GetSelectionScene();
 	if (!current_scene) return false;
 
 	obs_scene_t *scene = obs_scene_from_source(current_scene);
@@ -819,7 +862,7 @@ bool CheckIfAnySelectedVisible()
 
 bool HasAnySelectedSceneItem()
 {
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	obs_source_t *current_scene = GetSelectionScene();
 	if (!current_scene) return false;
 
 	obs_scene_t *scene = obs_scene_from_source(current_scene);
@@ -838,7 +881,7 @@ bool HasAnySelectedSceneItem()
 
 bool ToggleVisibilitySelectedSources(bool sendNotification)
 {
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
+	obs_source_t *current_scene = GetSelectionScene();
 	if (!current_scene) {
 		if (sendNotification) {
 			StreamUP::NotificationManager::SendWarningNotification(obs_module_text("Feature.ToggleVisibility.Title"),

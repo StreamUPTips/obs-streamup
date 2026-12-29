@@ -4,7 +4,7 @@
 #include <QPushButton>
 #include <QKeyEvent>
 #include <QLabel>
-#include <obs-data.h>
+#include <obs.h>
 
 namespace StreamUP {
 namespace UI {
@@ -55,9 +55,10 @@ private:
     void UpdateDisplay();
     void StartRecording();
     void StopRecording();
-    QString FormatKeyCombo(int key, Qt::KeyboardModifiers modifiers);
-    QString QtKeyToOBSKey(int qtKey);
-    obs_data_array_t* CreateHotkeyData(int key, Qt::KeyboardModifiers modifiers);
+    // How a binding ({"key": "OBS_KEY_F1", "shift": true, ...}) reads on screen.
+    static QString BindingText(obs_data_t* binding);
+    // The binding OBS stores for a key. Reference is the caller's.
+    static obs_data_t* CreateBinding(obs_key_t key, Qt::KeyboardModifiers modifiers);
 
     QString m_hotkeyName;
     QPushButton* m_recordButton;
@@ -65,7 +66,7 @@ private:
     QLabel* m_displayLabel;
     
     bool m_recording;
-    int m_recordedKey;
+    obs_key_t m_recordedKey;
     Qt::KeyboardModifiers m_recordedModifiers;
     obs_data_array_t* m_currentHotkeyData;
 

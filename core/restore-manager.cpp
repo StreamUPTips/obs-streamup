@@ -1,6 +1,7 @@
 #include "restore-manager.hpp"
 
 #include <streamup/debug-logger.hpp>
+#include "../utilities/path-utils.hpp"
 #include "../utilities/zip-reader.hpp"
 #include "backup-manager.hpp"
 #include "../ui/settings-manager.hpp"
@@ -19,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QSaveFile>
 #include <QSet>
 
 namespace StreamUP {
@@ -27,6 +29,12 @@ namespace Restore {
 namespace {
 
 constexpr const char *kManifestName = "streamup-backup.json";
+
+// A restore is only ever applied at the exit of the session that staged it.
+// What that pass could not write gets one more go at the next start, before OBS
+// reads anything, and is then given up on. Applying it at a later exit would
+// put old scenes over the ones just saved.
+bool s_stagedThisSession = false;
 
 /** Where staged files and the journal live between staging and shutdown. */
 QString stagingRoot()
@@ -62,15 +70,57 @@ QJsonObject readJson(const QString &path)
 	return QJsonDocument::fromJson(raw).object();
 }
 
+/** Write a file completely or not at all, so a full disk cannot cut it short. */
+bool writeWhole(const QString &path, const QByteArray &data)
+{
+	QSaveFile f(path);
+	return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit();
+}
+
 bool writeJson(const QString &path, const QJsonObject &obj)
 {
 	QDir().mkpath(QFileInfo(path).absolutePath());
-	QFile f(path);
-	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-		return false;
-	f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-	f.close();
-	return true;
+	return writeWhole(path, QJsonDocument(obj).toJson(QJsonDocument::Indented));
+}
+
+/**
+ * Could this entry name land outside the folder it is unpacked into? Backups
+ * get shared, so the names in one are not to be trusted. StreamUP never writes
+ * a name like these.
+ */
+bool isUnsafeName(const QString &name)
+{
+	if (name.isEmpty() || name.contains(QChar(u'\0')))
+		return true;
+	QStringList parts = name.split(QLatin1Char('/'));
+	if (parts.size() > 1 && parts.last().isEmpty())
+		parts.removeLast(); // a folder entry, added by some zip tools
+	for (const QString &part : parts) {
+		if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral(".."))
+			return true;
+#ifdef _WIN32
+		// Separators, drives and streams, and endings Windows drops.
+		if (part.contains(QLatin1Char('\\')) || part.contains(QLatin1Char(':')) ||
+		    part.endsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' ')))
+			return true;
+#endif
+	}
+	return false;
+}
+
+/**
+ * A backup made without credentials has no obs-websocket password in it. Keep
+ * the one this machine already uses, so apps connected to OBS carry on working.
+ */
+bool keepWebsocketPassword(const QString &stagedPath, const QString &livePath)
+{
+	const QString key = QStringLiteral("server_password");
+	QJsonObject staged = readJson(stagedPath);
+	const QString current = readJson(livePath).value(key).toString();
+	if (staged.isEmpty() || current.isEmpty() || !staged.value(key).toString().isEmpty())
+		return true;
+	staged[key] = current;
+	return writeJson(stagedPath, staged);
 }
 
 QString sha1Of(const QString &path)
@@ -275,6 +325,17 @@ Inspection Inspect(const QString &archivePath)
 		return result;
 	}
 
+	const QStringList names = reader.entryNames();
+	for (const QString &name : names) {
+		if (isUnsafeName(name)) {
+			StreamUP::DebugLogger::LogWarningFormat("Restore", "Refused %s, unsafe file name inside: %s",
+								archivePath.toUtf8().constData(),
+								name.toUtf8().constData());
+			result.error = QString::fromUtf8(obs_module_text("Restore.Error.UnsafeName"));
+			return result;
+		}
+	}
+
 	const QByteArray manifestRaw = reader.readFile(QString::fromUtf8(kManifestName));
 	if (manifestRaw.isEmpty()) {
 		result.error = QStringLiteral("This file is not a StreamUP backup (no manifest inside)");
@@ -296,7 +357,6 @@ Inspection Inspect(const QString &archivePath)
 	result.credentialsIncluded = manifest.value(QStringLiteral("credentials_included")).toBool();
 	result.mediaCollected = manifest.value(QStringLiteral("media_collected")).toBool();
 
-	const QStringList names = reader.entryNames();
 	result.totalFiles = names.size();
 
 	// Plugin settings and themes are counted per folder, not per file: "115
@@ -454,6 +514,12 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 					  ? restoredMediaRoot(loc)
 					  : QDir::cleanPath(QDir::fromNativeSeparators(selection.mediaFolder));
 
+	// From here on a failure must not leave half a restore behind.
+	auto stageError = [&reportError, &staging](const QString &reason) {
+		removeDirectory(staging);
+		return reportError(reason);
+	};
+
 	QJsonArray plan;
 	int staged = 0;
 
@@ -470,7 +536,12 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 			}
 		}
 
-		if (name == QString::fromUtf8(kManifestName))
+		if (name == QString::fromUtf8(kManifestName) || name.endsWith(QLatin1Char('/')))
+			continue;
+
+		// An older backup can hold the leftovers of another restore. Those
+		// would replace the plan being made here.
+		if (name.startsWith(QStringLiteral("config/plugin_config/streamup/restore/"), Qt::CaseInsensitive))
 			continue;
 
 		if (!wantedBySelection(name, selection))
@@ -487,7 +558,7 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 
 		const QString stagedPath = staging + QStringLiteral("/files/") + name;
 		if (!reader.extractTo(name, stagedPath))
-			return reportError(reader.lastError());
+			return stageError(reader.lastError());
 
 		QJsonObject item;
 		item[QStringLiteral("archive")] = name;
@@ -505,6 +576,7 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 	int keptInPlace = 0;
 	const QJsonArray media = manifest.value(QStringLiteral("media")).toArray();
 	QHash<QString, QString> pathMap;
+	QHash<QString, QString> folderMap;
 	for (const QJsonValue value : media) {
 		const QJsonObject entry = value.toObject();
 		const QString archivePathForMedia = entry.value(QStringLiteral("archive_path")).toString();
@@ -526,10 +598,13 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 
 		const QString restored =
 			mediaRoot + QStringLiteral("/") + archivePathForMedia.mid(QStringLiteral("media/").size());
-		pathMap.insert(original, QDir::cleanPath(restored));
+		if (archivePathForMedia.startsWith(QStringLiteral("media/folders/")))
+			folderMap.insert(original, QDir::cleanPath(restored));
+		else
+			pathMap.insert(original, QDir::cleanPath(restored));
 	}
 
-	if (!pathMap.isEmpty()) {
+	if (!pathMap.isEmpty() || !folderMap.isEmpty()) {
 		for (const QJsonValue value : plan) {
 			const QJsonObject item = value.toObject();
 			const QString name = item.value(QStringLiteral("archive")).toString();
@@ -544,6 +619,27 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 			f.close();
 
 			bool touched = false;
+#ifdef _WIN32
+			const Qt::CaseSensitivity folderCase = Qt::CaseInsensitive;
+#else
+			const Qt::CaseSensitivity folderCase = Qt::CaseSensitive;
+#endif
+			// Folders only as a whole value, quotes included: other sources
+			// can use files further down the same folder.
+			for (auto it = folderMap.constBegin(); it != folderMap.constEnd(); ++it) {
+				for (const QString &separator : {QStringLiteral("/"), QStringLiteral("\\\\")}) {
+					const QString from = QString(it.key()).replace(QLatin1Char('/'), separator);
+					const QString to = QString(it.value()).replace(QLatin1Char('/'), separator);
+					for (const QString &end : {QString(), separator}) {
+						const QString quoted = QStringLiteral("\"") + from + end + QStringLiteral("\"");
+						if (!contents.contains(quoted, folderCase))
+							continue;
+						contents.replace(quoted, QStringLiteral("\"") + to + QStringLiteral("\""),
+								 folderCase);
+						touched = true;
+					}
+				}
+			}
 			for (auto it = pathMap.constBegin(); it != pathMap.constEnd(); ++it) {
 				// Scene JSON usually stores forward slashes, but not always:
 				// some plugins write native Windows paths, which land in the
@@ -575,12 +671,20 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 				}
 			}
 
-			if (touched && f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-				f.write(contents.toUtf8());
-				f.close();
+			if (touched) {
+				if (!writeWhole(stagedPath, contents.toUtf8()))
+					return stageError(QStringLiteral("Could not write %1, the disk may be full").arg(stagedPath));
 				rewritten++;
 			}
 		}
+	}
+
+	if (!manifest.value(QStringLiteral("credentials_included")).toBool()) {
+		const QString file = QStringLiteral("/obs-websocket/config.json");
+		const QString stagedConfig = staging + QStringLiteral("/files/config/plugin_config") + file;
+		if (QFileInfo::exists(stagedConfig) &&
+		    !keepWebsocketPassword(stagedConfig, loc.pluginConfigDir + file))
+			return stageError(QStringLiteral("Could not write %1, the disk may be full").arg(stagedConfig));
 	}
 
 	// Recompute checksums for anything rewritten, so verification compares
@@ -588,7 +692,11 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 	QJsonArray finalPlan;
 	for (const QJsonValue value : plan) {
 		QJsonObject item = value.toObject();
-		item[QStringLiteral("sha1")] = sha1Of(item.value(QStringLiteral("staged")).toString());
+		const QString sha1 = sha1Of(item.value(QStringLiteral("staged")).toString());
+		if (sha1.isEmpty())
+			return stageError(QStringLiteral("Could not read back %1")
+						  .arg(item.value(QStringLiteral("staged")).toString()));
+		item[QStringLiteral("sha1")] = sha1;
 		finalPlan.append(item);
 	}
 
@@ -620,7 +728,8 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 	journal[QStringLiteral("files")] = finalPlan;
 
 	if (!writeJson(journalPath(), journal))
-		return reportError(QStringLiteral("Could not write the restore journal"));
+		return stageError(QStringLiteral("Could not write the restore journal"));
+	s_stagedThisSession = true;
 
 	StreamUP::DebugLogger::LogInfoFormat("Restore", "Staged %d files%s (%d scene collections had media paths rewritten)",
 					     staged, selection.everything() ? "" : " [partial restore]", rewritten);
@@ -646,8 +755,25 @@ static void applyPendingInternal(bool lateCatchUp)
 	if (!HasPending())
 		return;
 
-	const QJsonObject journal = readJson(journalPath());
+	QJsonObject journal = readJson(journalPath());
 	QJsonArray files = journal.value(QStringLiteral("files")).toArray();
+
+	if (lateCatchUp) {
+		// One go only. Marked before anything is written, so a crash part way
+		// or a folder that will not delete cannot start it all over again.
+		const QString mark = QStringLiteral("catch_up_started");
+		if (files.isEmpty() || journal.value(mark).toBool()) {
+			StreamUP::DebugLogger::LogWarning("Restore", "Dropping what is left of an earlier restore");
+			removeDirectory(stagingRoot());
+			return;
+		}
+		journal[mark] = true;
+		if (!writeJson(journalPath(), journal)) {
+			StreamUP::DebugLogger::LogError("Restore",
+							"Could not update the restore journal, trying again next start");
+			return;
+		}
+	}
 	if (files.isEmpty())
 		return;
 
@@ -677,6 +803,7 @@ static void applyPendingInternal(bool lateCatchUp)
 	int failed = 0;
 	int loggedFailures = 0;
 	QJsonArray failureList;
+	QJsonArray failedFiles;
 
 	for (const QJsonValue value : files) {
 		const QJsonObject item = value.toObject();
@@ -703,6 +830,7 @@ static void applyPendingInternal(bool lateCatchUp)
 					"Restore", "Staged file is gone, cannot restore %s",
 					target.toUtf8().constData());
 			failureList.append(target);
+			failedFiles.append(item);
 			failed++;
 			continue;
 		}
@@ -721,26 +849,14 @@ static void applyPendingInternal(bool lateCatchUp)
 				StreamUP::DebugLogger::LogWarningFormat("Restore", "Copy failed for %s: %s",
 									target.toUtf8().constData(),
 									source.errorString().toUtf8().constData());
+			QFile::remove(incoming);
 			failureList.append(target);
+			failedFiles.append(item);
 			failed++;
 			continue;
 		}
 
-		QFile::remove(target);
-		QFile incomingFile(incoming);
-		if (incomingFile.rename(target)) {
-			applied++;
-			if (appearance)
-				appearanceWritten++;
-			continue;
-		}
-
-		// Rename can fail if something grabbed the target between the remove
-		// and the rename. Fall back to writing over it directly rather than
-		// giving up on the file.
-		const QString renameError = incomingFile.errorString();
-		if (QFile::copy(staged, target)) {
-			QFile::remove(incoming);
+		if (PathUtils::MoveIntoPlace(incoming, target)) {
 			applied++;
 			if (appearance)
 				appearanceWritten++;
@@ -749,10 +865,10 @@ static void applyPendingInternal(bool lateCatchUp)
 
 		QFile::remove(incoming);
 		if (loggedFailures++ < 20)
-			StreamUP::DebugLogger::LogWarningFormat("Restore", "Could not replace %s: %s",
-								target.toUtf8().constData(),
-								renameError.toUtf8().constData());
+			StreamUP::DebugLogger::LogWarningFormat("Restore", "Could not replace %s",
+								target.toUtf8().constData());
 		failureList.append(target);
+		failedFiles.append(item);
 		failed++;
 	}
 
@@ -760,12 +876,17 @@ static void applyPendingInternal(bool lateCatchUp)
 		StreamUP::DebugLogger::LogWarningFormat("Restore", "...and %d more failures not listed",
 							loggedFailures - 20);
 
+	// The catch-up pass only sees what the first pass could not write, and the
+	// report covers both.
+	const int earlier = journal.value(QStringLiteral("already_restored")).toInt();
+	const qint64 total = files.size() + earlier;
+
 	QJsonObject result;
 	result[QStringLiteral("applied_at")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-	result[QStringLiteral("applied")] = applied;
+	result[QStringLiteral("applied")] = applied + earlier;
 	result[QStringLiteral("already_in_place")] = alreadyInPlace;
 	result[QStringLiteral("failed")] = failed;
-	result[QStringLiteral("total")] = files.size();
+	result[QStringLiteral("total")] = total;
 	result[QStringLiteral("source_archive")] = journal.value(QStringLiteral("source_archive"));
 	result[QStringLiteral("safety_backup")] = journal.value(QStringLiteral("safety_backup"));
 	result[QStringLiteral("failures")] = failureList;
@@ -784,14 +905,26 @@ static void applyPendingInternal(bool lateCatchUp)
 	StreamUP::DebugLogger::LogInfoFormat("Restore", "Restored %d files, %d already correct, %d failed (of %lld)",
 					     applied, alreadyInPlace, failed, (long long)files.size());
 
-	// The staging folder stays put when anything failed, so the next launch can
-	// finish the job rather than losing the restore.
-	if (failed == 0)
+	if (failed == 0 || lateCatchUp) {
 		removeDirectory(stagingRoot());
+		return;
+	}
+
+	// Leave only what failed for the next start. Anything already restored is
+	// the user's again and must not be written twice.
+	journal[QStringLiteral("files")] = failedFiles;
+	journal[QStringLiteral("already_restored")] = applied + alreadyInPlace;
+	if (!writeJson(journalPath(), journal)) {
+		StreamUP::DebugLogger::LogError("Restore", "Could not update the restore journal, dropping the retry");
+		removeDirectory(stagingRoot());
+	}
 }
 
 void ApplyPending()
 {
+	if (!s_stagedThisSession)
+		return;
+	s_stagedThisSession = false;
 	applyPendingInternal(/*lateCatchUp=*/false);
 }
 

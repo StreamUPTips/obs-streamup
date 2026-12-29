@@ -1,6 +1,7 @@
 #include "mixer-dock.hpp"
 #include "mixer-strip.hpp"
 
+#include <cstring>
 #include <streamup/debug-logger.hpp>
 #include <streamup/ui/dialogs.hpp>
 #include <streamup/ui/gallery-style.hpp>
@@ -108,7 +109,11 @@ bool isCopyDrop(const QDropEvent *event)
 QString obsText(const char *key)
 {
 	const char *text = obs_frontend_get_locale_string(key);
-	return QString::fromUtf8(text ? text : key);
+	// OBS 31 doesn't have the newer mixer's strings and hands the key back,
+	// so StreamUP carries its own copy of those.
+	if (!text || strcmp(text, key) == 0)
+		text = obs_module_text(key);
+	return QString::fromUtf8(text);
 }
 
 // OBS's mixer keeps hide, pin and volume lock in each source's private
@@ -632,15 +637,19 @@ void MixerDock::handleFrontendEvent(enum obs_frontend_event event)
 		m_saveTimer.stop();
 		watchPreviewScene();
 		clearStrips();
-		// A collection that carries no layout (a brand new one) must not
-		// inherit this one's tabs.
+		// OBS saves the old collection after this event, so its layout is
+		// kept for that save. Dropped at CLEANUP.
+		if (!m_hasPendingLoad)
+			m_pendingJson = serialiseLayout();
 		m_hasPendingLoad = true;
-		m_pendingJson.clear();
 		break;
 
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		m_frozen = true;
 		clearStrips();
+		// A collection that carries no layout (a brand new one) must not
+		// inherit the last one's tabs.
+		m_pendingJson.clear();
 		break;
 
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
@@ -1198,6 +1207,18 @@ void MixerDock::buildUi()
 	connect(m_area, &QWidget::customContextMenuRequested, this,
 		[this](const QPoint &pos) { showMixerMenu(m_area->mapToGlobal(pos)); });
 	updateToolbarState();
+	// Any change to an action, folding included, puts its plain black fallback
+	// icon back on the button. Polishing it again brings the theme's one back.
+	for (QAction *action : {m_layoutAction, m_advAudioAction}) {
+		connect(action, &QAction::changed, this, [this, action]() {
+			QWidget *w = m_toolbar->widgetForAction(action);
+			if (!w)
+				return;
+			StyleClass::repolish(w);
+			if (action == m_layoutAction && !obsHasIcon(QStringLiteral("layout-vertical")))
+				StyleClass::tintIcon(qobject_cast<QAbstractButton *>(w));
+		});
+	}
 
 	connect(m_tabBar, &QTabBar::currentChanged, this, [this](int index) {
 		if (m_updatingTabBar || index < 0)
@@ -1260,6 +1281,9 @@ void MixerDock::retireStrip(MixerStrip *strip)
 {
 	m_area->stripLayout()->removeWidget(strip);
 	if (m_deferDeletes > 0) {
+		// A menu or drag can outlast a collection switch, and OBS closes
+		// itself when a source is still held then.
+		strip->letGoOfSource();
 		strip->hide();
 		m_graveyard.append(strip);
 	} else {
@@ -1756,7 +1780,7 @@ void MixerDock::openSoundBands()
 	if (m_frozen)
 		return;
 	QPointer<MixerDock> self(this);
-	m_bandsWindow = openSoundBandsWindow(this, [self](const QString &uuid) {
+	m_bandsWindow = openSoundBandsWindow(this, allAudioSources(), [self](const QString &uuid) {
 		if (self)
 			self->soundBandChanged(uuid);
 	});
@@ -1817,8 +1841,8 @@ void MixerDock::updateToolbarState()
 	m_hiddenButton->setDisabled(m_hiddenCount == 0);
 	StyleClass::toggle(m_hiddenButton, "text-muted", m_hiddenCount == 0);
 
-	m_layoutAction->setIcon(QIcon(m_vertical ? QStringLiteral(":/res/images/layout-horizontal.svg")
-						 : QStringLiteral(":/res/images/layout-vertical.svg")));
+	const QString layoutIcon = m_vertical ? QStringLiteral("layout-horizontal") : QStringLiteral("layout-vertical");
+	m_layoutAction->setIcon(obsIcon(layoutIcon));
 	m_layoutAction->setToolTip(
 		obsText(m_vertical ? "Basic.AudioMixer.Layout.Horizontal" : "Basic.AudioMixer.Layout.Vertical"));
 	if (QWidget *w = m_toolbar->widgetForAction(m_layoutAction)) {
@@ -1829,6 +1853,9 @@ void MixerDock::updateToolbarState()
 				     StyleClass::toggle(w, "icon-layout-vertical", !m_vertical);
 		if (!changed)
 			StyleClass::repolish(w);
+		// No theme on that OBS colours StreamUP's copy, so match the text.
+		if (!obsHasIcon(layoutIcon))
+			StyleClass::tintIcon(qobject_cast<QAbstractButton *>(w));
 	}
 	foldToolbar();
 }
@@ -1912,28 +1939,28 @@ void MixerDock::renameSource(const QString &uuid)
 		if (!source)
 			return;
 		const QString prevName = QString::fromUtf8(obs_source_get_name(source));
+		// Not held while the box is open: the collection can change under it.
+		obs_source_release(source);
 		bool accepted = false;
 		const QString name = QInputDialog::getText(main, obsText("Basic.Main.MixerRename.Title"),
 							   obsText("Basic.Main.MixerRename.Text"), QLineEdit::Normal,
 							   prevName, &accepted)
 					     .trimmed();
-		if (!accepted || name == prevName) {
-			obs_source_release(source);
+		if (!accepted || name == prevName)
 			return;
-		}
 		if (name.isEmpty()) {
-			obs_source_release(source);
 			QMessageBox::warning(main, obsText("NoNameEntered.Title"), obsText("NoNameEntered.Text"));
 			continue;
 		}
 		obs_source_t *existing = obs_get_source_by_name(name.toUtf8().constData());
 		if (existing) {
 			obs_source_release(existing);
-			obs_source_release(source);
 			QMessageBox::warning(main, obsText("NameExists.Title"), obsText("NameExists.Text"));
 			continue;
 		}
-		obs_source_set_name(source, name.toUtf8().constData());
+		source = obs_get_source_by_uuid(uuid.toUtf8().constData());
+		if (source)
+			obs_source_set_name(source, name.toUtf8().constData());
 		obs_source_release(source);
 		return;
 	}

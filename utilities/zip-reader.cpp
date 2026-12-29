@@ -242,10 +242,8 @@ bool Reader::extractTo(const QString &name, const QString &destinationPath)
 		int ret = Z_OK;
 
 		while (ret != Z_STREAM_END) {
-			if (stream.avail_in == 0) {
+			if (stream.avail_in == 0 && remaining > 0) {
 				const qint64 want = qMin<quint64>(remaining, kChunkSize);
-				if (want == 0)
-					break;
 				const qint64 got = file.read(inBuf.data(), want);
 				if (got <= 0) {
 					ok = fail(QStringLiteral("Unexpected end of archive reading %1").arg(name));
@@ -264,6 +262,11 @@ bool Reader::extractTo(const QString &name, const QString &destinationPath)
 				break;
 			}
 
+			// All input used and nothing more to come out: the data ends
+			// here, and the checksum below says whether that was right.
+			if (ret == Z_BUF_ERROR && stream.avail_in == 0 && remaining == 0)
+				break;
+
 			const qint64 produced = outBuf.size() - static_cast<qint64>(stream.avail_out);
 			if (produced > 0) {
 				crc = crc32(crc, reinterpret_cast<const Bytef *>(outBuf.constData()),
@@ -279,6 +282,9 @@ bool Reader::extractTo(const QString &name, const QString &destinationPath)
 		ok = fail(QStringLiteral("%1 uses an unsupported compression method").arg(name));
 	}
 
+	// A full disk can show up only when the last buffered bytes go out.
+	if (ok && !out.flush())
+		ok = fail(QStringLiteral("Write failed extracting %1").arg(name));
 	out.close();
 
 	if (ok && crc != e->crc) {

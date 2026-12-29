@@ -2,6 +2,7 @@
 
 #include "../ui/settings-manager.hpp"
 #include <streamup/debug-logger.hpp>
+#include "../utilities/path-utils.hpp"
 #include "../utilities/zip-writer.hpp"
 #include "version.h"
 
@@ -44,7 +45,23 @@ const QStringList kExcludedConfigDirs = {QStringLiteral("logs"), QStringLiteral(
 // Settings keys in a scene collection that hold a path to an external file.
 const QStringList kPathKeys = {QStringLiteral("file"),  QStringLiteral("local_file"),
 			       QStringLiteral("path"),  QStringLiteral("shader_file_name"),
-			       QStringLiteral("image"), QStringLiteral("font_file")};
+			       QStringLiteral("image"), QStringLiteral("font_file"),
+			       QStringLiteral("image_path")}; // image masks and LUTs
+
+// Lists of {"value": path}: image slideshows and VLC playlists. An entry can be
+// a file or a whole folder.
+const QStringList kPathListKeys = {QStringLiteral("files"), QStringLiteral("playlist")};
+
+// Settings that hold a secret, in any plugin. Whole names only, lower case.
+const QSet<QString> kSecretKeys = {
+	QStringLiteral("server_password"), QStringLiteral("serverpassword"), QStringLiteral("password"),
+	QStringLiteral("passphrase"),      QStringLiteral("stream_key"),     QStringLiteral("streamkey"),
+	QStringLiteral("token"),           QStringLiteral("access_token"),   QStringLiteral("accesstoken"),
+	QStringLiteral("refresh_token"),   QStringLiteral("refreshtoken"),   QStringLiteral("auth_token"),
+	QStringLiteral("authtoken"),       QStringLiteral("bearer_token"),   QStringLiteral("bearertoken"),
+	QStringLiteral("oauth_token"),     QStringLiteral("oauthtoken"),     QStringLiteral("client_secret"),
+	QStringLiteral("clientsecret"),    QStringLiteral("api_key"),        QStringLiteral("apikey"),
+	QStringLiteral("secret"),          QStringLiteral("secret_key")};
 
 QString cleanDir(const QString &path)
 {
@@ -80,13 +97,117 @@ QString resolveLocationBase(config_t *appConfig, const char *key, const QString 
 	return QDir(candidate).exists() ? candidate : fallbackBase;
 }
 
-/** Strip the stream key out of a profile's service.json. */
-QByteArray stripServiceJson(const QByteArray &raw, bool *changed)
+bool stripSecrets(QJsonObject &obj);
+
+bool stripSecrets(QJsonArray &array)
+{
+	bool touched = false;
+	for (qsizetype i = 0; i < array.size(); ++i) {
+		const QJsonValue value = array.at(i);
+		if (value.isObject()) {
+			QJsonObject child = value.toObject();
+			if (stripSecrets(child)) {
+				array.replace(i, child);
+				touched = true;
+			}
+		} else if (value.isArray()) {
+			QJsonArray child = value.toArray();
+			if (stripSecrets(child)) {
+				array.replace(i, child);
+				touched = true;
+			}
+		}
+	}
+	return touched;
+}
+
+/** Take every secret out of a settings tree. True when something was removed. */
+bool stripSecrets(QJsonObject &obj)
+{
+	bool touched = false;
+	const QStringList keys = obj.keys();
+	for (const QString &key : keys) {
+		const QJsonValue value = obj.value(key);
+		if (value.isObject()) {
+			QJsonObject child = value.toObject();
+			if (stripSecrets(child)) {
+				obj[key] = child;
+				touched = true;
+			}
+			continue;
+		}
+		if (value.isArray()) {
+			QJsonArray child = value.toArray();
+			if (stripSecrets(child)) {
+				obj[key] = child;
+				touched = true;
+			}
+			continue;
+		}
+		if (!value.isString() || value.toString().isEmpty())
+			continue;
+
+		const QString name = key.toLower();
+		// "key" alone is usually a hotkey. Beside a server it is a stream key.
+		const bool streamKey = name == QStringLiteral("key") &&
+				       obj.contains(QStringLiteral("server")) &&
+				       !value.toString().startsWith(QStringLiteral("OBS_KEY_"));
+		if (!streamKey && !kSecretKeys.contains(name))
+			continue;
+		obj.remove(key);
+		touched = true;
+		// obs-websocket only makes a new password on its first load. Without
+		// this a restored setup would run with an empty one.
+		if (name == QStringLiteral("server_password") && obj.contains(QStringLiteral("first_load")))
+			obj[QStringLiteral("first_load")] = true;
+	}
+	return touched;
+}
+
+/** Does a file that will not parse look like it holds a secret? */
+bool mentionsSecret(const QByteArray &raw)
+{
+	const QByteArray lower = raw.toLower();
+	for (const QString &key : kSecretKeys)
+		if (lower.contains('"' + key.toUtf8() + '"'))
+			return true;
+	return false;
+}
+
+/**
+ * Strip the secrets out of a JSON settings file. Sets leaveOut when the file
+ * cannot be read as JSON but looks like it holds one.
+ */
+QByteArray stripJson(const QByteArray &raw, bool *changed, bool *leaveOut)
 {
 	QJsonParseError err{};
 	QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
-	if (err.error != QJsonParseError::NoError || !doc.isObject())
+	if (err.error != QJsonParseError::NoError) {
+		*leaveOut = mentionsSecret(raw);
 		return raw;
+	}
+	if (doc.isObject()) {
+		QJsonObject root = doc.object();
+		*changed = stripSecrets(root);
+		doc.setObject(root);
+	} else {
+		QJsonArray root = doc.array();
+		*changed = stripSecrets(root);
+		doc.setArray(root);
+	}
+	return *changed ? doc.toJson(QJsonDocument::Indented) : raw;
+}
+
+/** Strip the stream key out of a profile's service.json. */
+QByteArray stripServiceJson(const QByteArray &raw, bool *changed, bool *leaveOut)
+{
+	QJsonParseError err{};
+	QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+	if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+		// Whatever is in there, it cannot be shown to be free of a key.
+		*leaveOut = !raw.trimmed().isEmpty();
+		return raw;
+	}
 
 	QJsonObject root = doc.object();
 	QJsonObject settings = root.value(QStringLiteral("settings")).toObject();
@@ -115,7 +236,8 @@ QByteArray stripBasicIni(const QByteArray &raw, bool *changed)
 {
 	static const QStringList secretKeys = {QStringLiteral("Token"),        QStringLiteral("RefreshToken"),
 					       QStringLiteral("Key"),          QStringLiteral("Password"),
-					       QStringLiteral("BearerToken"),  QStringLiteral("ScopeVer")};
+					       QStringLiteral("BearerToken"),  QStringLiteral("ScopeVer"),
+					       QStringLiteral("ServerPassword")};
 
 	QByteArray out;
 	out.reserve(raw.size());
@@ -131,7 +253,9 @@ QByteArray stripBasicIni(const QByteArray &raw, bool *changed)
 			inAuthSection = (section.compare(QStringLiteral("Auth"), Qt::CaseInsensitive) == 0) ||
 					(section.compare(QStringLiteral("Twitch"), Qt::CaseInsensitive) == 0) ||
 					(section.compare(QStringLiteral("YouTube"), Qt::CaseInsensitive) == 0) ||
-					(section.compare(QStringLiteral("Restream"), Qt::CaseInsensitive) == 0);
+					(section.compare(QStringLiteral("Restream"), Qt::CaseInsensitive) == 0) ||
+					// where obs-websocket kept its password before it had its own file
+					(section.compare(QStringLiteral("OBSWebSocket"), Qt::CaseInsensitive) == 0);
 		} else if (inAuthSection) {
 			const int eq = trimmed.indexOf('=');
 			if (eq > 0) {
@@ -320,6 +444,56 @@ QString mediaArchiveName(const QString &sourcePath)
 		.arg(mediaCategory(sourcePath), QString::fromLatin1(digest), QFileInfo(sourcePath).fileName());
 }
 
+/**
+ * The media directly inside a folder a slideshow or playlist points at, which
+ * is all OBS plays from it. Only media, so a list pointed at a downloads folder
+ * does not pull everything else into the backup.
+ */
+QFileInfoList folderMedia(const QString &folder)
+{
+	QFileInfoList media;
+	const QFileInfoList files = QDir(folder).entryInfoList(QDir::Files);
+	for (const QFileInfo &info : files) {
+		const QString kind = mediaCategory(info.fileName());
+		if (kind == QStringLiteral("images") || kind == QStringLiteral("video") ||
+		    kind == QStringLiteral("audio"))
+			media.append(info);
+	}
+	return media;
+}
+
+void addReference(const QString &path, const QString &key, const QString &collection, QList<MediaReference> &out,
+		  QSet<QString> &seen, bool allowFolder)
+{
+	if (path.isEmpty() || path.startsWith(QStringLiteral("http")))
+		return;
+	const QFileInfo info(path);
+	if (!info.isAbsolute())
+		return;
+	const QString normalised = cleanDir(path);
+	if (seen.contains(normalised))
+		return;
+	seen.insert(normalised);
+
+	MediaReference ref;
+	ref.path = normalised;
+	ref.collection = collection;
+	ref.key = key;
+	ref.archiveName = mediaArchiveName(normalised);
+	ref.exists = info.exists();
+	ref.size = ref.exists ? info.size() : 0;
+	if (allowFolder && info.isDir()) {
+		ref.isFolder = true;
+		ref.size = 0;
+		for (const QFileInfo &file : folderMedia(normalised))
+			ref.size += file.size();
+		// media/folders/<hash>/<folder name>, with its files underneath.
+		const QStringList parts = ref.archiveName.split(QLatin1Char('/'));
+		ref.archiveName = QStringLiteral("media/folders/%1/%2").arg(parts.value(2), parts.value(3));
+	}
+	out.append(ref);
+}
+
 /** Pull every path-looking value out of a scene collection JSON tree. */
 void walkForPaths(const QJsonValue &value, const QString &collection, QList<MediaReference> &out, QSet<QString> &seen)
 {
@@ -327,26 +501,14 @@ void walkForPaths(const QJsonValue &value, const QString &collection, QList<Medi
 		const QJsonObject obj = value.toObject();
 		for (auto it = obj.begin(); it != obj.end(); ++it) {
 			if (it.value().isString() && kPathKeys.contains(it.key())) {
-				QString path = it.value().toString();
-				if (path.isEmpty() || path.startsWith(QStringLiteral("http")))
-					continue;
-				const QFileInfo info(path);
-				if (!info.isAbsolute())
-					continue;
-				const QString normalised = cleanDir(path);
-				if (seen.contains(normalised))
-					continue;
-				seen.insert(normalised);
-
-				MediaReference ref;
-				ref.path = normalised;
-				ref.collection = collection;
-				ref.key = it.key();
-				ref.archiveName = mediaArchiveName(normalised);
-				ref.exists = info.exists();
-				ref.size = ref.exists ? info.size() : 0;
-				out.append(ref);
+				addReference(it.value().toString(), it.key(), collection, out, seen, false);
 			} else {
+				if (it.value().isArray() && kPathListKeys.contains(it.key())) {
+					const QJsonArray list = it.value().toArray();
+					for (const QJsonValue entry : list)
+						addReference(entry.toObject().value(QStringLiteral("value")).toString(),
+							     it.key(), collection, out, seen, true);
+				}
 				walkForPaths(it.value(), collection, out, seen);
 			}
 		}
@@ -534,9 +696,10 @@ Locations ResolveLocations()
 									.constData());
 	} else {
 		const QString candidate = loc.configDir + QStringLiteral("/themes");
-		if (QDir(candidate).exists())
-			loc.themesDir = candidate;
-		else
+		// Set even when it is not there: a new OBS has no themes folder yet,
+		// and a restore has to know where to make it.
+		loc.themesDir = candidate;
+		if (!QDir(candidate).exists())
 			StreamUP::DebugLogger::LogDebugFormat("Backup", "Themes",
 							      "No user themes directory at %s (nothing to back up)",
 							      candidate.toUtf8().constData());
@@ -687,7 +850,7 @@ int PruneBackups(const QString &folder, const QString &pattern, int keep)
 	return removed;
 }
 
-void RunAutomaticBackupIfDue()
+void RunAutomaticBackupIfDue(const std::function<bool()> &cancelled)
 {
 	StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
 	if (!settings.modules.backup) {
@@ -716,6 +879,10 @@ void RunAutomaticBackupIfDue()
 		return;
 	}
 
+	// Left by a run that was killed part way.
+	for (const QFileInfo &left : QDir(folder).entryInfoList({QStringLiteral("streamup-auto-*.zip.part")}, QDir::Files))
+		QFile::remove(left.absoluteFilePath());
+
 	const QString path = QDir(folder).filePath(
 		QStringLiteral("streamup-auto-%1.zip")
 			.arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmm"))));
@@ -736,7 +903,8 @@ void RunAutomaticBackupIfDue()
 		return t;
 	}();
 
-	const Result result = CreateBackup(path, options);
+	const Result result = CreateBackup(
+		path, options, [&cancelled](const QString &, int, int) { return !cancelled || !cancelled(); });
 	if (!result.success) {
 		StreamUP::DebugLogger::LogWarningFormat("Backup", "Automatic backup failed: %s",
 							result.error.toUtf8().constData());
@@ -749,6 +917,8 @@ void RunAutomaticBackupIfDue()
 
 	PruneBackups(folder, QStringLiteral("streamup-auto-*.zip"), settings.backupKeepCount);
 
+	// Read again: the user may have changed something while the backup ran.
+	settings = StreamUP::SettingsManager::GetCurrentSettings();
 	settings.backupLastAutoDate = today.toStdString();
 	StreamUP::SettingsManager::UpdateSettings(settings);
 }
@@ -787,6 +957,11 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 			   const QStringList &skip) {
 		const int before = files.size();
 		collectDir(sourceDir, prefix, skip, files, options.maxFileSizeBytes, &result.skippedLargeFiles);
+		// Files waiting for a restore are not settings, and must not come back.
+		files.removeIf([](const QPair<QString, QString> &file) {
+			return file.second.startsWith(QStringLiteral("config/plugin_config/streamup/restore/"),
+						      Qt::CaseInsensitive);
+		});
 		const int added = files.size() - before;
 		areaCounts.append({label, added});
 
@@ -838,12 +1013,27 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 			result.missingMedia.append(ref);
 			continue;
 		}
-		if (options.collectMedia)
+		if (!options.collectMedia)
+			continue;
+		if (ref.isFolder) {
+			for (const QFileInfo &file : folderMedia(ref.path))
+				files.append({file.absoluteFilePath(),
+					      ref.archiveName + QStringLiteral("/") + file.fileName()});
+		} else if (!QFileInfo(ref.path).isDir()) {
 			files.append({ref.path, ref.archiveName});
+		}
 	}
 
+	// Written beside the final name and moved into place once it has been
+	// checked, so a failed run never costs an older backup of the same name.
+	// Declared before the writer, which has to let go of the file first.
+	struct PartFile {
+		QString path;
+		~PartFile() { QFile::remove(path); }
+	} part{archivePath + QStringLiteral(".part")};
+
 	Zip::Writer zip;
-	if (!zip.open(archivePath)) {
+	if (!zip.open(part.path)) {
 		result.error = zip.lastError();
 		return result;
 	}
@@ -851,11 +1041,11 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 	const int total = files.size() + 1; // +1 for the manifest
 	int done = 0;
 	QJsonArray fileList;
+	QSet<QString> written;
+	bool cancelled = false;
 
 	for (const QPair<QString, QString> &entry : files) {
 		if (progress && !progress(QFileInfo(entry.first).fileName(), done, total)) {
-			zip.close();
-			QFile::remove(archivePath);
 			result.error = QStringLiteral("Cancelled");
 			return result;
 		}
@@ -865,44 +1055,75 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 
 		// Credential-bearing files get filtered on the way in unless the user
 		// asked for a full-fidelity backup.
-		if (!options.includeCredentials && entry.second.startsWith(QStringLiteral("config/basic/profiles/"))) {
+		// StreamUP's own settings hold no secrets, but do use "token" for tabs.
+		bool copyOriginal = true;
+		const bool isJson = name.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive);
+		const bool isIni = entry.second == QStringLiteral("config/global.ini") ||
+				   entry.second == QStringLiteral("config/user.ini") ||
+				   (entry.second.startsWith(QStringLiteral("config/basic/profiles/")) &&
+				    name.compare(QStringLiteral("basic.ini"), Qt::CaseInsensitive) == 0);
+		if (!options.includeCredentials && (isJson || isIni) &&
+		    entry.second.startsWith(QStringLiteral("config/")) &&
+		    !entry.second.startsWith(QStringLiteral("config/plugin_config/streamup/"))) {
+			// Until it has been read and found clean, the original must not
+			// be copied in.
+			copyOriginal = false;
 			QFile in(entry.first);
 			if (in.open(QIODevice::ReadOnly)) {
 				const QByteArray raw = in.readAll();
 				in.close();
 				bool stripped = false;
+				bool leaveOut = false;
 				QByteArray filtered = raw;
-				if (name.compare(QStringLiteral("service.json"), Qt::CaseInsensitive) == 0)
-					filtered = stripServiceJson(raw, &stripped);
-				else if (name.compare(QStringLiteral("basic.ini"), Qt::CaseInsensitive) == 0)
+				if (isIni)
 					filtered = stripBasicIni(raw, &stripped);
+				else if (name.compare(QStringLiteral("service.json"), Qt::CaseInsensitive) == 0 &&
+					 entry.second.startsWith(QStringLiteral("config/basic/profiles/")))
+					filtered = stripServiceJson(raw, &stripped, &leaveOut);
+				else
+					filtered = stripJson(raw, &stripped, &leaveOut);
 
+				if (leaveOut) {
+					StreamUP::DebugLogger::LogWarningFormat(
+						"Backup", "Left out %s: it may hold a password and could not be read",
+						entry.second.toUtf8().constData());
+					done++;
+					continue;
+				}
 				if (stripped) {
 					wrote = zip.addData(filtered, entry.second);
 					StreamUP::DebugLogger::LogDebugFormat(
 						"Backup", "Credentials", "Stripped secrets from %s",
 						entry.second.toUtf8().constData());
+				} else {
+					copyOriginal = true;
 				}
 			}
 		}
 
-		if (!wrote) {
+		if (!wrote && copyOriginal) {
 			// Chunk callback keeps the UI alive inside a single large file.
 			// Without it, one big file looks like a hang, which is exactly
 			// what a multi-gigabyte model file used to do.
 			const qint64 fileSize = QFileInfo(entry.first).size();
 			wrote = zip.addFile(entry.first, entry.second,
 					    [&](qint64 doneBytes, qint64 totalBytes) {
-						    if (!progress || totalBytes < 8 * 1024 * 1024)
-							    return true;
+						    if (!progress || totalBytes < 8 * 1024 * 1024 || cancelled)
+							    return !cancelled;
 						    const QString label =
 							    QStringLiteral("%1 (%2 of %3 MB)")
 								    .arg(name)
 								    .arg(doneBytes / (1024 * 1024))
 								    .arg(totalBytes / (1024 * 1024));
-						    return progress(label, done, total);
+						    cancelled = !progress(label, done, total);
+						    return !cancelled;
 					    });
 			Q_UNUSED(fileSize);
+		}
+
+		if (cancelled) {
+			result.error = QStringLiteral("Cancelled");
+			return result;
 		}
 
 		if (!wrote) {
@@ -920,6 +1141,9 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 			result.mediaCollected++;
 
 		fileList.append(entry.second);
+		written.insert(entry.second);
+		if (entry.second.startsWith(QStringLiteral("media/folders/")))
+			written.insert(entry.second.section(QLatin1Char('/'), 0, 3));
 		result.fileCount++;
 		done++;
 	}
@@ -966,7 +1190,7 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 		m[QStringLiteral("size")] = ref.size;
 		// Only set when the file was actually copied in, so restore can tell
 		// "collected" from "referenced but absent".
-		if (options.collectMedia && ref.exists)
+		if (written.contains(ref.archiveName))
 			m[QStringLiteral("archive_path")] = ref.archiveName;
 		mediaArray.append(m);
 	}
@@ -989,7 +1213,6 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 	if (!zip.addData(QJsonDocument(manifest).toJson(QJsonDocument::Indented),
 			 QStringLiteral("streamup-backup.json"))) {
 		result.error = zip.lastError();
-		zip.close();
 		return result;
 	}
 
@@ -1006,9 +1229,14 @@ Result CreateBackup(const QString &archivePath, const Options &options, Progress
 	// quietly truncated is worth less than no backup at all, because it is
 	// trusted right up until the moment it is needed.
 	QString verifyError;
-	if (!Zip::VerifyArchive(archivePath, result.fileCount + 1, &verifyError)) {
+	if (!Zip::VerifyArchive(part.path, result.fileCount + 1, &verifyError)) {
 		result.error = QStringLiteral("Backup could not be verified: %1").arg(verifyError);
 		StreamUP::DebugLogger::LogError("Backup", result.error.toUtf8().constData());
+		return result;
+	}
+
+	if (!PathUtils::MoveIntoPlace(part.path, archivePath)) {
+		result.error = QStringLiteral("Could not save the backup as %1").arg(archivePath);
 		return result;
 	}
 

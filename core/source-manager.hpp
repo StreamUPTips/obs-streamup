@@ -96,6 +96,13 @@ void ToggleLockGroupItems(obs_source_t *group, bool lock);
 bool ToggleLockSceneItemCallback(obs_scene_t *scene, obs_sceneitem_t *item, void *param);
 
 /**
+ * Get the scene the Sources list shows, which is where the selection lives: the
+ * preview scene in Studio Mode, the current scene otherwise
+ * @return obs_source_t* A new reference the caller must release, or nullptr
+ */
+obs_source_t *GetSelectionScene();
+
+/**
  * Get the currently selected source name from the current scene
  * @return const char* The name of the selected source, or nullptr if none/multiple selected
  */
@@ -120,6 +127,12 @@ bool AreAllSourcesLockedInCurrentScene();
 bool AreAllSourcesLockedInAllScenes();
 
 // Video capture device management functions
+/**
+ * Whether cameras can be switched on and off here (Windows only)
+ * @return bool True if the functions below can do anything
+ */
+bool VideoCaptureControlSupported();
+
 /**
  * Activate all video capture device sources
  * @param sendNotification Whether to send a notification

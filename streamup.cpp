@@ -19,6 +19,7 @@
 #include "ui/restore-dialog.hpp"
 #include "integrations/websocket-api.hpp"
 #include "utilities/path-utils.hpp"
+#include "utilities/http-client.hpp"
 #include <streamup/debug-logger.hpp>
 
 // UI modules
@@ -51,7 +52,9 @@
 #include "sources/placeholder.hpp"
 
 // Standard library
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <regex>
 #include <thread>
@@ -380,6 +383,7 @@ obs_websocket_vendor vendor = nullptr;
 // the only source state with no built-in OBS event (lock/visibility already have
 // SceneItemLockStateChanged / SceneItemEnableStateChanged).
 static obs_source_t *g_streamup_sel_scene = nullptr; // hooked scene (owns a +1 ref)
+static obs_source_t *g_streamup_program_scene = nullptr; // Program, when it is another scene (owns a +1 ref)
 // True between SCENE_COLLECTION_CHANGING and SCENE_COLLECTION_CHANGED. The hook
 // owns a real reference to the live scene, so it has to let go before OBS clears
 // the collection, or OBS finds the scene still referenced, logs "Not all sources
@@ -477,6 +481,14 @@ static void StreamUpOnItemState(void *, calldata_t *)
 
 static void StreamUpUnhookSelectionScene()
 {
+	if (g_streamup_program_scene) {
+		signal_handler_t *psh = obs_source_get_signal_handler(g_streamup_program_scene);
+		signal_handler_disconnect(psh, "item_locked", StreamUpOnItemState, nullptr);
+		signal_handler_disconnect(psh, "item_visible", StreamUpOnItemState, nullptr);
+		obs_source_release(g_streamup_program_scene);
+		g_streamup_program_scene = nullptr;
+	}
+
 	if (!g_streamup_sel_scene)
 		return;
 
@@ -499,8 +511,22 @@ static void StreamUpHookSelectionScene()
 	if (g_streamup_sel_collection_changing)
 		return;
 
-	// Hook the current scene (obs_frontend_get_current_scene returns a new ref we keep).
-	obs_source_t *scene = obs_frontend_get_current_scene();
+	// Hook the scene the Sources list shows: the preview in Studio Mode, else
+	// the current scene (GetSelectionScene returns a new ref we keep).
+	obs_source_t *scene = StreamUP::SourceManager::GetSelectionScene();
+
+	// In Studio Mode the Program scene is a second one. "currentSceneLocked"
+	// is about that one, so its item changes are still watched.
+	obs_source_t *program = obs_frontend_get_current_scene();
+	if (program && program != scene) {
+		signal_handler_t *psh = obs_source_get_signal_handler(program);
+		signal_handler_connect(psh, "item_locked", StreamUpOnItemState, nullptr);
+		signal_handler_connect(psh, "item_visible", StreamUpOnItemState, nullptr);
+		g_streamup_program_scene = program;
+	} else {
+		obs_source_release(program);
+	}
+
 	if (scene) {
 		signal_handler_t *sh = obs_source_get_signal_handler(scene);
 		signal_handler_connect(sh, "item_select", StreamUpOnItemSelect, nullptr);
@@ -548,6 +574,9 @@ static void StreamUpSelectionFrontendEvent(enum obs_frontend_event event, void *
 		break;
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING: // initial hook once OBS is up
 	case OBS_FRONTEND_EVENT_SCENE_CHANGED:     // re-hook + report on scene switch
+	case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED: // the selection follows the preview
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
 		// SCENE_CHANGED fires while a collection is loading, pointing at scenes
 		// that are still being built. Ignore those; CHANGED does the re-hook.
 		if (g_streamup_sel_collection_changing)
@@ -1082,6 +1111,8 @@ void SetToolbarEnabled(bool enabled)
 		return;
 	}
 	if (globalToolbar) {
+		// Keeps the changes of an edit that is still open.
+		globalToolbar->setEditMode(false);
 		if (auto *main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window()))
 			main_window->removeToolBar(globalToolbar);
 		globalToolbar->deleteLater();
@@ -1412,6 +1443,33 @@ static void OnOBSShutdown(enum obs_frontend_event event, void *private_data)
 	}
 }
 
+// The start-up worker: plugin list, plugin check and the daily backup. It uses
+// OBS throughout, so it has to be finished before OBS takes itself apart.
+static std::thread s_initThread;
+static std::future<void> s_initDone;
+
+static void StopInitThread()
+{
+	StreamUP::HttpClient::CancelAll();
+	if (!s_initThread.joinable())
+		return;
+	// A cancelled request or backup ends within about a second. Something
+	// stuck on a dead network drive must not keep OBS open, so let go of it.
+	if (s_initDone.wait_for(std::chrono::seconds(4)) == std::future_status::ready) {
+		s_initThread.join();
+	} else {
+		blog(LOG_WARNING, "[StreamUP] The start-up worker did not stop in time, leaving it");
+		s_initThread.detach();
+	}
+}
+
+static void OnInitThreadExit(enum obs_frontend_event event, void *private_data)
+{
+	UNUSED_PARAMETER(private_data);
+	if (event == OBS_FRONTEND_EVENT_EXIT)
+		StopInitThread();
+}
+
 static void OnOBSFinishedLoading(enum obs_frontend_event event, void *private_data)
 {
 	UNUSED_PARAMETER(private_data);
@@ -1474,53 +1532,67 @@ static void OnOBSFinishedLoading(enum obs_frontend_event event, void *private_da
 
 		// Run initialization asynchronously to avoid any potential blocking
 		StreamUP::DebugLogger::LogDebug("Plugin", "OBS Finished Loading", "Starting async initialization thread");
-		std::thread initThread([]() {
-			// Initialize plugin data from API
-			StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Initializing required modules");
-			StreamUP::PluginManager::InitialiseRequiredModules();
+		std::packaged_task<void()> init([]() {
+			try {
+				// Initialize plugin data from API
+				StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Initializing required modules");
+				StreamUP::PluginManager::InitialiseRequiredModules();
 
-			// The tutorial video links, for Show me and What's new.
-			StreamUP::Videos::Refresh();
+				if (StreamUP::HttpClient::IsCancelled())
+					return;
+				// The tutorial video links, for Show me and What's new.
+				StreamUP::Videos::Refresh();
 
-			// Always perform initial plugin check and cache results for efficiency
-			// This ensures cached data is available even if startup check is disabled
-			StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Performing plugin check and cache");
-			StreamUP::PluginManager::PerformPluginCheckAndCache();
+				if (StreamUP::HttpClient::IsCancelled())
+					return;
+				// Always perform initial plugin check and cache results for efficiency
+				// This ensures cached data is available even if startup check is disabled
+				StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Performing plugin check and cache");
+				StreamUP::PluginManager::PerformPluginCheckAndCache();
 
-			// Daily config backup, off the shutdown path (see obs_module_unload).
-			// The config on disk is the previous session as OBS last wrote it,
-			// which is exactly what a restore wants.
-			StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Running automatic backup if due");
-			StreamUP::Backup::RunAutomaticBackupIfDue();
+				// Daily config backup, off the shutdown path (see obs_module_unload).
+				// The config on disk is the previous session as OBS last wrote it,
+				// which is exactly what a restore wants.
+				StreamUP::DebugLogger::LogDebug("Plugin", "Async Init", "Running automatic backup if due");
+				StreamUP::Backup::RunAutomaticBackupIfDue([]() { return StreamUP::HttpClient::IsCancelled(); });
 			
-			// Schedule startup UI to show on UI thread with delay
-			StreamUP::UIHelpers::ShowDialogOnUIThread([]() {
-				constexpr int STARTUP_DELAY_MS = 2000;
-				QTimer::singleShot(STARTUP_DELAY_MS, []() {
-					// One window at start-up: Welcome, What's new or
-					// Features, changing page in place.
-					StreamUP::FeaturesPage::ShowAtStartup();
-				});
-			});
-			
-			// Schedule plugin update check with delay to allow welcome/patch notes windows to be shown first
-			StreamUP::UIHelpers::ShowDialogOnUIThread([]() {
-				constexpr int PLUGIN_CHECK_DELAY_MS = 5000;
-				QTimer::singleShot(PLUGIN_CHECK_DELAY_MS, []() {
-					// Check for plugin updates on startup if enabled, but stay silent if up to date
-					// Only show if no splash screen or patch notes window is open
-					// Never on top of the start-up window: wait for it to close.
-					StreamUP::FeaturesPage::WhenClosed([]() {
-						StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
-						if (settings.runAtStartup) {
-							// Use the silent version that only shows dialogs if there are actual updates
-							StreamUP::PluginManager::ShowCachedPluginUpdatesDialogSilent();
-						}
+				if (StreamUP::HttpClient::IsCancelled())
+					return;
+				// Schedule startup UI to show on UI thread with delay
+				StreamUP::UIHelpers::ShowDialogOnUIThread([]() {
+					constexpr int STARTUP_DELAY_MS = 2000;
+					QTimer::singleShot(STARTUP_DELAY_MS, []() {
+						// One window at start-up: Welcome, What's new or
+						// Features, changing page in place.
+						StreamUP::FeaturesPage::ShowAtStartup();
 					});
 				});
-			});
+			
+				// Schedule plugin update check with delay to allow welcome/patch notes windows to be shown first
+				StreamUP::UIHelpers::ShowDialogOnUIThread([]() {
+					constexpr int PLUGIN_CHECK_DELAY_MS = 5000;
+					QTimer::singleShot(PLUGIN_CHECK_DELAY_MS, []() {
+						// Check for plugin updates on startup if enabled, but stay silent if up to date
+						// Only show if no splash screen or patch notes window is open
+						// Never on top of the start-up window: wait for it to close.
+						StreamUP::FeaturesPage::WhenClosed([]() {
+							StreamUP::SettingsManager::PluginSettings settings = StreamUP::SettingsManager::GetCurrentSettings();
+							if (settings.runAtStartup) {
+								// Use the silent version that only shows dialogs if there are actual updates
+								StreamUP::PluginManager::ShowCachedPluginUpdatesDialogSilent();
+							}
+						});
+					});
+				});
+			} catch (const std::exception &e) {
+				blog(LOG_ERROR, "[StreamUP] Exception in the start-up worker: %s", e.what());
+			} catch (...) {
+				blog(LOG_ERROR, "[StreamUP] Unknown exception in the start-up worker");
+			}
 		});
-		initThread.detach();
+		s_initDone = init.get_future();
+		s_initThread = std::thread(std::move(init));
+		obs_frontend_add_event_callback(OnInitThreadExit, nullptr);
 	}
 }
 
@@ -1575,6 +1647,10 @@ void obs_module_unload()
 		blog(LOG_INFO, "[StreamUP] Unload step 1/8: Removing shutdown event callback");
 		StreamUP::DebugLogger::LogDebug("Plugin", "Unload", "Removing shutdown event callback");
 		obs_frontend_remove_event_callback(OnOBSShutdown, nullptr);
+		obs_frontend_remove_event_callback(OnInitThreadExit, nullptr);
+
+		// Already stopped on OBS' exit event; this covers an unload without one.
+		StopInitThread();
 
 		// Remove the selection-changed watcher and release its hooked scene
 		StreamUpSelectionCleanup();

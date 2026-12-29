@@ -39,8 +39,11 @@
 #include <QHeaderView>
 #include <QDesktopServices>
 #include <QUrl>
+#include <algorithm>
 #include <list>
+#include <set>
 #include <string>
+#include <vector>
 #include <unordered_map>
 #include <map>
 
@@ -186,6 +189,11 @@ std::vector<FontInfo> ExtractFontsFromStreamupData(obs_data_t *data)
 		obs_data_release(manifest);
 	}
 	readList(data);
+
+	// These links came with the file: only web pages may be opened from it.
+	for (FontInfo &f : fonts)
+		if (!StreamUP::StringUtils::IsWebUrl(QString::fromStdString(f.url)))
+			f.url.clear();
 	return fonts;
 }
 
@@ -801,25 +809,67 @@ void MergeScenes(obs_source_t *s, obs_data_t *scene_settings)
 		return;
 	}
 	const size_t item_count_orig = obs_data_array_count(items_orig);
-	for (size_t j = 0; j < item_count_orig; j++) {
-		obs_data_t *item_data_orig = obs_data_array_item(items_orig, j);
-		const char *name_orig = obs_data_get_string(item_data_orig, "name");
-		bool found = false;
-		for (size_t k = 0; k < item_count; k++) {
-			obs_data_t *item_data = obs_data_array_item(items, k);
-			const char *name = obs_data_get_string(item_data, "name");
-			if (strcmp(name, name_orig) == 0) {
-				found = true;
-				obs_data_release(item_data);
-				break;
+
+	// What the file brings: names to match the scene's own items against, and
+	// the item ids it takes. Items inside a group are listed again with
+	// "group_item_backup"; OBS does not load those, so their ids do not count.
+	struct FileItem {
+		std::string name;
+		int64_t id;
+		bool matched;
+	};
+	std::vector<FileItem> file_items;
+	std::set<int64_t> used_ids;
+	int64_t last_id = std::max(obs_data_get_int(scene_settings, "id_counter"),
+				   obs_data_get_int(scene_settings_orig, "id_counter"));
+	for (size_t k = 0; k < item_count; k++) {
+		obs_data_t *item_data = obs_data_array_item(items, k);
+		const int64_t id = obs_data_get_bool(item_data, "group_item_backup") ? 0 : obs_data_get_int(item_data, "id");
+		file_items.push_back({obs_data_get_string(item_data, "name"), id, false});
+		if (id)
+			used_ids.insert(id);
+		last_id = std::max(last_id, id);
+		obs_data_release(item_data);
+	}
+
+	// Each item in the file stands in for one item in the scene, the one with
+	// the same id where there is one. A second copy the user made stays.
+	std::vector<bool> replaced(item_count_orig, false);
+	for (const bool same_id : {true, false}) {
+		for (size_t j = 0; j < item_count_orig; j++) {
+			obs_data_t *item_data_orig = obs_data_array_item(items_orig, j);
+			const std::string name_orig = obs_data_get_string(item_data_orig, "name");
+			const int64_t id_orig = obs_data_get_int(item_data_orig, "id");
+			if (obs_data_get_bool(item_data_orig, "group_item_backup"))
+				replaced[j] = true;
+			last_id = std::max(last_id, id_orig);
+			for (FileItem &item : file_items) {
+				if (replaced[j])
+					break;
+				if (item.matched || item.name != name_orig || (same_id && item.id != id_orig))
+					continue;
+				item.matched = true;
+				replaced[j] = true;
 			}
-			obs_data_release(item_data);
+			obs_data_release(item_data_orig);
 		}
-		if (!found) {
-			obs_data_array_push_back(items, item_data_orig);
+	}
+
+	for (size_t j = 0; j < item_count_orig; j++) {
+		if (replaced[j])
+			continue;
+		obs_data_t *item_data_orig = obs_data_array_item(items_orig, j);
+		// OBS keeps the ids it is given, so two items could end up sharing one.
+		int64_t id = obs_data_get_int(item_data_orig, "id");
+		if (id && !used_ids.insert(id).second) {
+			id = ++last_id;
+			used_ids.insert(id);
+			obs_data_set_int(item_data_orig, "id", id);
 		}
+		obs_data_array_push_back(items, item_data_orig);
 		obs_data_release(item_data_orig);
 	}
+	obs_data_set_int(scene_settings, "id_counter", last_id);
 	obs_data_array_release(items_orig);
 	obs_data_release(scene_settings_orig);
 	obs_data_array_release(items);
@@ -1017,10 +1067,36 @@ void LoadScene(obs_data_t *data, const QString &path, int *verticalSkipped)
 }
 
 //-------------------MAIN LOADING FUNCTIONS-------------------
+// A product file holds at least one source, and every source has a type and a
+// name. Anything else is some other file or a damaged one.
+static bool IsProductData(obs_data_t *data)
+{
+	obs_data_array_t *sources = data ? obs_data_get_array(data, "sources") : nullptr;
+	const size_t count = obs_data_array_count(sources);
+	bool ok = count > 0;
+	for (size_t i = 0; i < count && ok; i++) {
+		obs_data_t *source = obs_data_array_item(sources, i);
+		ok = *obs_data_get_string(source, "id") && *obs_data_get_string(source, "name");
+		obs_data_release(source);
+	}
+	obs_data_array_release(sources);
+	return ok;
+}
+
 bool LoadStreamupFileFromPath(const QString &file_path, bool forceLoad)
 {
 	// Validate file path first
 	if (!StreamUP::ErrorHandler::ValidateFile(file_path)) {
+		return false;
+	}
+
+	// Load the .streamup file from the file path
+	auto data = OBSWrappers::MakeOBSDataFromJsonFile(QT_TO_UTF8(file_path));
+	if (!IsProductData(data.get())) {
+		StreamUP::ErrorHandler::LogError("Not a usable StreamUP file: " + file_path.toStdString(), StreamUP::ErrorHandler::Category::FileSystem);
+		StreamUP::ErrorHandler::ShowErrorDialog(
+			obs_module_text("Install.Error.Title"),
+			QString::fromUtf8(obs_module_text("Install.Error.NotAProduct")).arg(QFileInfo(file_path).fileName().toHtmlEscaped()).toStdString());
 		return false;
 	}
 
@@ -1034,41 +1110,33 @@ bool LoadStreamupFileFromPath(const QString &file_path, bool forceLoad)
 		}
 	}
 
-	// Load the .streamup file from the file path
-	auto data = OBSWrappers::MakeOBSDataFromJsonFile(QT_TO_UTF8(file_path));
-	if (data) {
-		StreamUP::ErrorHandler::LogInfo("Successfully loaded StreamUP file: " + file_path.toStdString(), StreamUP::ErrorHandler::Category::FileSystem);
-		int verticalSkipped = 0;
-		LoadScene(data.get(), QFileInfo(file_path).absolutePath(), &verticalSkipped);
-		if (verticalSkipped > 0) {
-			const std::string note = std::to_string(verticalSkipped) +
-						 " vertical scene(s) in this file were skipped: the Aitum Vertical plugin is not installed.";
-			StreamUP::ErrorHandler::LogWarning(note, StreamUP::ErrorHandler::Category::FileSystem);
-			if (QThread::currentThread() == qApp->thread())
-				StreamUP::ErrorHandler::ShowWarningDialog("Vertical scenes skipped", note);
-		}
-
-		// Say which product these scenes came from, so My Products can
-		// find them again whatever happens to the controls.
-		const StreamUP::OverlayControls::ProductStamp stamp = StreamUP::Products::StampFromFile(file_path);
-
-		// A file that describes its own controls is an overlay: register them
-		// against the sources that just loaded and offer the panel.
-		QString overlayId;
-		QString overlayError;
-		if (!StreamUP::OverlayControls::RegisterFromStreamupData(data.get(), file_path, &overlayId, &overlayError) &&
-		    !overlayError.isEmpty())
-			StreamUP::ErrorHandler::LogWarning("Overlay controls not registered: " + overlayError.toStdString(),
-							   StreamUP::ErrorHandler::Category::FileSystem);
-
-		// Every install ends on the same card: what went in and the next step.
-		StreamUP::MyProductsWindow::ShowInstalled(stamp.id, stamp.name, overlayId);
-		return true;
-	} else {
-		StreamUP::ErrorHandler::LogError("Failed to parse StreamUP file: " + file_path.toStdString(), StreamUP::ErrorHandler::Category::FileSystem);
+	StreamUP::ErrorHandler::LogInfo("Successfully loaded StreamUP file: " + file_path.toStdString(), StreamUP::ErrorHandler::Category::FileSystem);
+	int verticalSkipped = 0;
+	LoadScene(data.get(), QFileInfo(file_path).absolutePath(), &verticalSkipped);
+	if (verticalSkipped > 0) {
+		const std::string note = std::to_string(verticalSkipped) +
+					 " vertical scene(s) in this file were skipped: the Aitum Vertical plugin is not installed.";
+		StreamUP::ErrorHandler::LogWarning(note, StreamUP::ErrorHandler::Category::FileSystem);
+		if (QThread::currentThread() == qApp->thread())
+			StreamUP::ErrorHandler::ShowWarningDialog("Vertical scenes skipped", note);
 	}
 
-	return false;
+	// Say which product these scenes came from, so My Products can
+	// find them again whatever happens to the controls.
+	const StreamUP::OverlayControls::ProductStamp stamp = StreamUP::Products::StampFromFile(file_path);
+
+	// A file that describes its own controls is an overlay: register them
+	// against the sources that just loaded and offer the panel.
+	QString overlayId;
+	QString overlayError;
+	if (!StreamUP::OverlayControls::RegisterFromStreamupData(data.get(), file_path, &overlayId, &overlayError) &&
+	    !overlayError.isEmpty())
+		StreamUP::ErrorHandler::LogWarning("Overlay controls not registered: " + overlayError.toStdString(),
+						   StreamUP::ErrorHandler::Category::FileSystem);
+
+	// Every install ends on the same card: what went in and the next step.
+	StreamUP::MyProductsWindow::ShowInstalled(stamp.id, stamp.name, overlayId);
+	return true;
 }
 
 // Missing fonts get their own warning before the install goes ahead.

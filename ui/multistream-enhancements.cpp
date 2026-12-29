@@ -31,6 +31,9 @@ namespace MultistreamEnhancements {
 // The names and roles the theme keys on. Kept in one place so the two cannot
 // drift.
 static const char *kToolbarObjectName = "StreamUPMultistreamToolbar";
+// The same widget once the look is taken off again. It stays in the dock, since
+// Aitum's buttons belong to it and would be deleted with it.
+static const char *kPlainRowObjectName = "StreamUPMultistreamRow";
 static const char *kRoleProperty = "streamupRole";
 static const char *kRoleCanvas = "canvas";
 static const char *kRoleCanvasTitle = "canvasTitle";
@@ -292,6 +295,45 @@ static QPushButton *FindGear(QWidget *dock)
 // the same toolbar look as the Vertical Canvas row. Nothing is moved or
 // replaced; a stretch after the gear sends the heart and logo to the far end,
 // where they read as a pair rather than as 2 wide buttons.
+static void DressBar(QWidget *bar, QBoxLayout *row, QPushButton *gear)
+{
+	bar->setObjectName(kToolbarObjectName);
+
+	// A stylesheet's padding does not move a layout, so the row's own
+	// margins are what keep the end icons off the dock edges.
+	row->setContentsMargins(StreamUP::UIStyles::S(10), 0, StreamUP::UIStyles::S(10), 0);
+	// The buttons carry their own small margin from the theme, as on the
+	// Vertical Canvas row, so the heart and logo sit together as a pair.
+	row->setSpacing(0);
+
+	// Settings on the left, the heart and logo together on the right,
+	// the way the Vertical Canvas row ends with them.
+	row->insertStretch(row->indexOf(gear) + 1, 1);
+
+	// Aitum pins these buttons to a 30px minimum in code, which no
+	// stylesheet can go below, so they are released here and the bar
+	// takes the height of OBS's own Sources toolbar, the way the Scene
+	// Organiser and MultiDock toolbars do.
+	for (QPushButton *button : bar->findChildren<QPushButton *>()) {
+		button->setProperty(kOriginalMinHeightProperty, button->minimumHeight());
+		button->setMinimumHeight(0);
+	}
+	QWidget *mainWindow = static_cast<QWidget *>(obs_frontend_get_main_window());
+	QToolBar *reference = mainWindow ? mainWindow->findChild<QToolBar *>("sourcesToolbar") : nullptr;
+	if (reference && reference->sizeHint().height() > 0) {
+		bar->setFixedHeight(reference->sizeHint().height());
+	}
+}
+
+// The theme goes by the bar's name, so a new name needs a fresh look.
+static void RepolishRow(QWidget *bar)
+{
+	Repolish(bar);
+	for (QWidget *child : bar->findChildren<QWidget *>()) {
+		Repolish(child);
+	}
+}
+
 static void WrapButtonRow(QWidget *dock)
 {
 	if (dock->findChild<QWidget *>(kToolbarObjectName)) {
@@ -301,6 +343,15 @@ static void WrapButtonRow(QWidget *dock)
 	QPushButton *gear = FindGear(dock);
 	QBoxLayout *dockLayout = qobject_cast<QBoxLayout *>(dock->layout());
 	if (!gear || !dockLayout) {
+		return;
+	}
+
+	// Wrapped before and since switched off.
+	if (QWidget *bar = dock->findChild<QWidget *>(kPlainRowObjectName)) {
+		if (QBoxLayout *row = qobject_cast<QBoxLayout *>(bar->layout())) {
+			DressBar(bar, row, gear);
+			RepolishRow(bar);
+		}
 		return;
 	}
 
@@ -314,38 +365,14 @@ static void WrapButtonRow(QWidget *dock)
 		dockLayout->takeAt(i);
 
 		QWidget *bar = new QWidget(dock);
-		bar->setObjectName(kToolbarObjectName);
 
 		const QMargins m = row->contentsMargins();
 		bar->setProperty(kOriginalMarginsProperty, QVariantList{m.left(), m.top(), m.right(), m.bottom()});
-		bar->setProperty(kOriginalSpacingProperty, row->spacing());
+		// Unset, a row inside another layout takes that one's spacing.
+		bar->setProperty(kOriginalSpacingProperty, row->spacing() < 0 ? dockLayout->spacing() : row->spacing());
 
 		bar->setLayout(row);
-		// A stylesheet's padding does not move a layout, so the row's own
-		// margins are what keep the end icons off the dock edges.
-		row->setContentsMargins(StreamUP::UIStyles::S(10), 0, StreamUP::UIStyles::S(10), 0);
-		// The buttons carry their own small margin from the theme, as on the
-		// Vertical Canvas row, so the heart and logo sit together as a pair.
-		row->setSpacing(0);
-
-		// Settings on the left, the heart and logo together on the right,
-		// the way the Vertical Canvas row ends with them.
-		row->insertStretch(row->indexOf(gear) + 1, 1);
-
-		// Aitum pins these buttons to a 30px minimum in code, which no
-		// stylesheet can go below, so they are released here and the bar
-		// takes the height of OBS's own Sources toolbar, the way the Scene
-		// Organiser and MultiDock toolbars do.
-		for (QPushButton *button : bar->findChildren<QPushButton *>()) {
-			button->setProperty(kOriginalMinHeightProperty, button->minimumHeight());
-			button->setMinimumHeight(0);
-		}
-		QWidget *mainWindow = static_cast<QWidget *>(obs_frontend_get_main_window());
-		QToolBar *reference = mainWindow ? mainWindow->findChild<QToolBar *>("sourcesToolbar") : nullptr;
-		if (reference && reference->sizeHint().height() > 0) {
-			bar->setFixedHeight(reference->sizeHint().height());
-		}
-
+		DressBar(bar, row, gear);
 		dockLayout->insertWidget(i, bar);
 
 		StreamUP::DebugLogger::LogInfo("Multistream", "Wrapped the Multistream button row so the theme can paint it");
@@ -746,7 +773,8 @@ void CleanupMultistreamEnhancements()
 		}
 	}
 
-	// Partner blocks back on screen, then the button row back into the dock.
+	// Partner blocks back on screen, then the button row back to how Aitum had
+	// it. The widget round it stays: see kPlainRowObjectName.
 	QBoxLayout *dockLayout = qobject_cast<QBoxLayout *>(dock->layout());
 	QWidget *bar = dock->findChild<QWidget *>(kToolbarObjectName);
 	if (!dockLayout || !bar) {
@@ -768,10 +796,11 @@ void CleanupMultistreamEnhancements()
 		}
 	}
 
-	for (int i = row->count() - 1; i >= 0; --i) {
-		if (row->itemAt(i)->spacerItem()) {
-			delete row->takeAt(i);
-		}
+	// Our stretch after the gear.
+	QPushButton *gear = FindGear(dock);
+	const int stretch = gear ? row->indexOf(gear) + 1 : 0;
+	if (stretch > 0 && stretch < row->count() && row->itemAt(stretch)->spacerItem()) {
+		delete row->takeAt(stretch);
 	}
 
 	const QVariantList m = bar->property(kOriginalMarginsProperty).toList();
@@ -787,12 +816,10 @@ void CleanupMultistreamEnhancements()
 		}
 	}
 
-	dockLayout->takeAt(index);
-	bar->setLayout(nullptr);
-	dockLayout->insertLayout(index, row);
-
-	bar->setParent(nullptr);
-	bar->deleteLater();
+	bar->setMinimumHeight(0);
+	bar->setMaximumHeight(QWIDGETSIZE_MAX);
+	bar->setObjectName(kPlainRowObjectName);
+	RepolishRow(bar);
 }
 
 } // namespace MultistreamEnhancements

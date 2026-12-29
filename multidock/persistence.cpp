@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -47,6 +48,12 @@ static QJsonObject LoadConfig()
     if (error.error != QJsonParseError::NoError) {
         StreamUP::DebugLogger::LogWarningFormat("MultiDock", "Failed to parse config file: %s", 
              error.errorString().toUtf8().constData());
+        // The next save replaces the file, so keep what was there.
+        if (!data.isEmpty()) {
+            const QString brokenPath = configPath + QStringLiteral(".broken");
+            QFile::remove(brokenPath);
+            QFile::copy(configPath, brokenPath);
+        }
         return QJsonObject();
     }
     
@@ -55,8 +62,10 @@ static QJsonObject LoadConfig()
 
 static void SaveConfig(const QJsonObject& config)
 {
+    // Written beside the old file and swapped in once complete, so a crash
+    // part way through cannot lose every MultiDock.
     QString configPath = GetConfigPath();
-    QFile file(configPath);
+    QSaveFile file(configPath);
     
     if (!file.open(QIODevice::WriteOnly)) {
         StreamUP::DebugLogger::LogErrorFormat("MultiDock", "Failed to write config file: %s", 
@@ -66,10 +75,10 @@ static void SaveConfig(const QJsonObject& config)
     
     QJsonDocument doc(config);
     QByteArray jsonData = doc.toJson();
-    qint64 written = file.write(jsonData);
-    (void)written;
-    file.flush();
-    
+    if (file.write(jsonData) != jsonData.size() || !file.commit()) {
+        StreamUP::DebugLogger::LogErrorFormat("MultiDock", "Failed to write config file: %s", 
+             configPath.toUtf8().constData());
+    }
 }
 
 QList<MultiDockInfo> LoadMultiDockList()

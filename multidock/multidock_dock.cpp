@@ -611,7 +611,7 @@ void MultiDockDock::LoadState()
         m_innerHost->show();
         
         // Use a timer to reapply dock features after OBS finishes initialization
-        QTimer::singleShot(1000, [this]() {
+        QTimer::singleShot(1000, this, [this]() {
             if (m_innerHost) {
                 m_innerHost->ReapplyDockFeatures();
             }

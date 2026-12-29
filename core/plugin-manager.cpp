@@ -43,13 +43,13 @@
 #include <QFrame>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QPushButton>
 #include <QObject>
 #include <QTimer>
 #include <QSizePolicy>
 #include <QString>
 #include <QStringList>
-#include <fstream>
 #include <iostream>
 #include <regex>
 #include <functional>
@@ -342,6 +342,38 @@ void PluginsHaveIssue(const std::map<std::string, std::string>& missing_modules,
 void ShowPluginIssues(const PluginIssues &issues, std::function<void()> continueCallback, bool isStartupCheck)
 {
 	StreamUP::UIHelpers::ShowDialogOnUIThread([issues, continueCallback, isStartupCheck]() {
+		// One check window at a time. Asked again with the same answer, the
+		// open one comes to the front; with a different one it is replaced
+		// where it stands. A window holding up an install is left alone: it
+		// belongs to the product waiting behind it.
+		static QPointer<QDialog> openCheck;
+		static QStringList openContent;
+		QStringList content;
+		QPoint openAt;
+		bool replacing = false;
+		if (!continueCallback) {
+			for (const PluginRow &r : issues.missing)
+				content << "missing" << QString::fromStdString(r.name) << QString::fromStdString(r.requiredVersion);
+			for (const PluginRow &r : issues.outdated)
+				content << "outdated" << QString::fromStdString(r.name)
+					<< QString::fromStdString(r.installedVersion) << QString::fromStdString(r.requiredVersion);
+			for (const std::string &name : issues.failedToLoad)
+				content << "failed" << QString::fromStdString(name);
+			for (const auto &plugin : issues.disabled)
+				content << (plugin.second ? "safemode" : "off") << QString::fromStdString(plugin.first);
+			if (openCheck && openCheck->isVisible()) {
+				if (content == openContent) {
+					openCheck->setWindowState(openCheck->windowState() & ~Qt::WindowMinimized);
+					openCheck->raise();
+					openCheck->activateWindow();
+					return;
+				}
+				replacing = true;
+				openAt = openCheck->pos();
+				openCheck->close();
+			}
+		}
+
 		std::map<std::string, std::string> version_mismatch_modules;
 		for (const PluginRow& r : issues.outdated)
 			version_mismatch_modules[r.name] = r.installedVersion;
@@ -544,8 +576,15 @@ void ShowPluginIssues(const PluginIssues &issues, std::function<void()> continue
 		shell.footerButtons->addWidget(okButton);
 
 		kit::FitToContent(dialog, 600);
-		StreamUP::UIHelpers::PlaceOverMainWindow(dialog);
+		if (replacing)
+			dialog->move(openAt);
+		else
+			StreamUP::UIHelpers::PlaceOverMainWindow(dialog);
 		dialog->show();
+		if (!continueCallback) {
+			openCheck = dialog;
+			openContent = content;
+		}
 	});
 }
 
@@ -957,11 +996,11 @@ std::string SearchThemeFileForVersion(const char *search)
 	};
 
 	for (const QString& relPath : relativePaths) {
-		config_path = obs_module_config_path(relPath.toLocal8Bit().constData());
+		config_path = obs_module_config_path(relPath.toUtf8().constData());
 		theme_path_abs = os_get_abs_path_ptr(config_path);
 
 		if (theme_path_abs) {
-			QString themeDirPath = QString::fromLocal8Bit(theme_path_abs);
+			QString themeDirPath = QString::fromUtf8(theme_path_abs);
 			QString fullThemePath = themeDirPath + "StreamUP.obt";
 			themePaths << fullThemePath;
 		}
@@ -977,7 +1016,7 @@ std::string SearchThemeFileForVersion(const char *search)
 	theme_path_abs = os_get_abs_path_ptr(config_path);
 
 	if (theme_path_abs) {
-		QString themeDirPath = QString::fromLocal8Bit(theme_path_abs);
+		QString themeDirPath = QString::fromUtf8(theme_path_abs);
 		themePaths << themeDirPath + "StreamUP.obt";
 	}
 #endif
@@ -988,7 +1027,7 @@ std::string SearchThemeFileForVersion(const char *search)
 	// Also try direct path construction based on module location
 	char *module_config_path = obs_module_config_path("");
 	if (module_config_path) {
-		QString configBase = QString::fromLocal8Bit(module_config_path);
+		QString configBase = QString::fromUtf8(module_config_path);
 		// Remove trailing slash and plugin-specific part to get base config
 		configBase = configBase.left(configBase.lastIndexOf("plugins"));
 		
@@ -1219,6 +1258,17 @@ void ShowCachedPluginIssuesDialog(std::function<void()> continueCallback)
 	PluginsHaveIssue(filteredMissing, filteredOutdated, filteredFailedToLoad, continueCallback, false, filteredDisabled);
 }
 
+static void WriteOutdatedList(const std::map<std::string, std::string> &outdated)
+{
+	// QFile, because the path can hold characters std::ofstream cannot open on
+	// Windows.
+	QFile file(PathUtils::GetLocalAppDataPath() + "/StreamUP-OutdatedPluginsList.txt");
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+		return;
+	for (const auto &module : outdated)
+		file.write(QByteArray::fromStdString(module.first) + '\n');
+}
+
 void ShowCachedPluginUpdatesDialog()
 {
 	if (!StreamUP::PluginState::Instance().IsPluginStatusCached()) {
@@ -1228,16 +1278,7 @@ void ShowCachedPluginUpdatesDialog()
 	const auto& status = StreamUP::PluginState::Instance().GetCachedPluginStatus();
 	
 	// Write outdated plugins list to file
-	QString appDataPath = PathUtils::GetLocalAppDataPath();
-	QString filePath = appDataPath + "/StreamUP-OutdatedPluginsList.txt";
-	
-	std::ofstream outFile(filePath.toStdString(), std::ios::out);
-	if (outFile.is_open()) {
-		for (const auto &module : status.outdatedPlugins) {
-			outFile << module.first << "\n";
-		}
-		outFile.close();
-	}
+	WriteOutdatedList(status.outdatedPlugins);
 	
 	if (status.outdatedPlugins.empty() && status.failedToLoadPlugins.empty() && status.disabledPlugins.empty()) {
 		PluginsUpToDateOutput(true);
@@ -1260,16 +1301,7 @@ void ShowCachedPluginUpdatesDialogSilent()
 	const auto& status = StreamUP::PluginState::Instance().GetCachedPluginStatus();
 
 	// Always write outdated plugins list to file, even if silent
-	QString appDataPath = PathUtils::GetLocalAppDataPath();
-	QString filePath = appDataPath + "/StreamUP-OutdatedPluginsList.txt";
-
-	std::ofstream outFile(filePath.toStdString(), std::ios::out);
-	if (outFile.is_open()) {
-		for (const auto &module : status.outdatedPlugins) {
-			outFile << module.first << "\n";
-		}
-		outFile.close();
-	}
+	WriteOutdatedList(status.outdatedPlugins);
 
 	// Only a *required* plugin being switched off is worth interrupting startup
 	// for. Anything else the user turned off deliberately is their business, and

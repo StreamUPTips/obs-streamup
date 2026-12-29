@@ -3,6 +3,7 @@
 #include "../mixer-enhancements.hpp"
 #include "../theme-enhancements.hpp"
 
+#include <cstring>
 #include <streamup/monitoring-compat.hpp>
 
 #include <obs-frontend-api.h>
@@ -40,7 +41,11 @@ namespace {
 QString obsText(const char *key)
 {
 	const char *text = obs_frontend_get_locale_string(key);
-	return QString::fromUtf8(text ? text : key);
+	// OBS 31 doesn't have the newer mixer's strings and hands the key back,
+	// so StreamUP carries its own copy of those.
+	if (!text || strcmp(text, key) == 0)
+		text = obs_module_text(key);
+	return QString::fromUtf8(text);
 }
 
 const QIcon &warningIcon()
@@ -58,13 +63,13 @@ const QIcon &muteIcon()
 
 const QIcon &monitorOnIcon()
 {
-	static const QIcon icon(":/res/images/headphones.svg");
+	static const QIcon icon = obsIcon("headphones");
 	return icon;
 }
 
 const QIcon &monitorOffIcon()
 {
-	static const QIcon icon(":/res/images/headphones-off.svg");
+	static const QIcon icon = obsIcon("headphones-off");
 	return icon;
 }
 
@@ -229,6 +234,17 @@ MixerStrip::MixerStrip(obs_source_t *source, bool vertical, QWidget *parent)
 
 MixerStrip::~MixerStrip()
 {
+	letGoOfSource();
+	obs_fader_destroy(m_fader);
+	obs_volmeter_destroy(m_volmeter);
+}
+
+void MixerStrip::letGoOfSource()
+{
+	if (!m_source)
+		return;
+	m_bandTimer.stop();
+
 	// Stop the callbacks before the widgets they write into go.
 	signal_handler_t *sh = obs_source_get_signal_handler(m_source);
 	for (const char *signal : {"mute", "audio_mixers", "activate", "deactivate", "audio_activate",
@@ -239,10 +255,11 @@ MixerStrip::~MixerStrip()
 
 	obs_fader_remove_callback(m_fader, &MixerStrip::onFaderChanged, this);
 	obs_volmeter_remove_callback(m_volmeter, &MixerStrip::onVolmeterUpdated, this);
-	obs_fader_destroy(m_fader);
-	obs_volmeter_destroy(m_volmeter);
+	obs_fader_detach_source(m_fader);
+	obs_volmeter_detach_source(m_volmeter);
 
 	obs_source_release(m_source);
+	m_source = nullptr;
 }
 
 // ---- Layout: the same tree as OBS's VolumeControl::setLayoutVertical ----
@@ -393,6 +410,8 @@ void MixerStrip::refreshMeterColours()
 
 void MixerStrip::refreshSoundBand()
 {
+	if (!m_source)
+		return;
 	m_band = readSoundBand(m_source);
 	m_verdict = BandVerdict::None;
 	m_meter->setSoundBand(m_band);
@@ -505,6 +524,8 @@ void MixerStrip::onRenameSignal(void *data, calldata_t *)
 	QMetaObject::invokeMethod(
 		strip,
 		[strip]() {
+			if (!strip->m_source)
+				return;
 			const QString name = QString::fromUtf8(obs_source_get_name(strip->m_source));
 			strip->setObjectName(name);
 			strip->m_name->setFullText(name);
@@ -516,6 +537,8 @@ void MixerStrip::onRenameSignal(void *data, calldata_t *)
 
 void MixerStrip::changeVolume()
 {
+	if (!m_source)
+		return;
 	const QSignalBlocker blocker(m_slider);
 	m_slider->setValue(int(obs_fader_get_deflection(m_fader) * STREAMUP_FADER_PRECISION));
 	updateText();
@@ -531,6 +554,8 @@ void MixerStrip::updateText()
 
 void MixerStrip::updateAccessibleNames()
 {
+	if (!m_source)
+		return;
 	const QString name = QString::fromUtf8(obs_source_get_name(m_source));
 	m_slider->setAccessibleName(
 		obsText(obs_source_muted(m_source) ? "VolControl.SliderMuted" : "VolControl.SliderUnmuted").arg(name));
@@ -553,6 +578,8 @@ void MixerStrip::setPreviewed(bool previewed)
 
 void MixerStrip::processMixerState(int knownMonitoringType)
 {
+	if (!m_source)
+		return;
 	const bool unassigned = isUnassigned(m_source);
 	const bool active = obs_source_active(m_source) && obs_source_audio_active(m_source);
 	const bool muted = obs_source_muted(m_source);
@@ -670,6 +697,8 @@ void MixerStrip::updateCategoryLabel()
 
 void MixerStrip::handleMuteButton(bool mute)
 {
+	if (!m_source)
+		return;
 	const bool unassigned = isUnassigned(m_source);
 	obs_source_set_muted(m_source, mute);
 	if (!mute && unassigned &&
@@ -683,6 +712,8 @@ void MixerStrip::handleMuteButton(bool mute)
 
 void MixerStrip::handleMonitorButton(bool enable)
 {
+	if (!m_source)
+		return;
 	// Off or Monitor and Output, as OBS's button does. Through the compat
 	// switch rather than the type so OBS 33 leaves the mute state alone.
 	StreamUP::MonitoringCompat::set_enabled(m_source, enable);

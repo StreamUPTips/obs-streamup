@@ -33,7 +33,19 @@
 - **Toolbar Icon Picker** Its tabs no longer overlap.
 - **Mixer Layout** This tweak now leaves horizontal mixers alone.
 - **Narrow Mixer** The StreamUP Mixer can now be made less than half as wide as before.
+- **Advanced Audio Button** The mixer's cog could turn black when you resized the dock.
+- **The Mixer On OBS 31** Some buttons showed code names and others were blank. They all show properly now.
 - **Refreshing Cameras Over WebSocket** It turned your cameras off and never turned them back on.
+- **Adjustment Layer** Hide Originals could show sources you'd hidden yourself. It now only puts back what it hid.
+- **Studio Mode** Clicking a scene in Favourites, Recent or your own tabs now only previews it. Double-click to send it live. Duplicating a scene no longer puts the copy live.
+- **Deleting A Folder** It could freeze or crash OBS. The scenes inside are always kept.
+- **Hidden Scenes** They no longer carry over into another scene collection.
+- **Hotkeys** F13 to F24, the number pad and punctuation all work.
+- **Restore** It could write an old backup over your newer scenes if a file couldn't be put back. It also brings your themes to a new computer now.
+- **What Backups Save** They now include masks, LUTs, image slideshows and VLC playlists, and leave out your WebSocket password unless you choose to include logins.
+- **Settings Kept Safe** If a save gets cut short, StreamUP goes back to your last good settings.
+- **Changing Theme** Leaving the StreamUP theme could remove the buttons in Aitum's docks.
+- **Turning Multi-Dock Off** Its docks go back to OBS instead of disappearing.
 - **WebSocket Commands** The window now lists grouping, showing and hiding the sources you have selected.
 
 ---

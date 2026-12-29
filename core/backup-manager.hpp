@@ -22,7 +22,7 @@ struct Locations {
 	QString scenesDir;        // basic/scenes
 	QString pluginConfigDir;  // plugin_config
 	QString pluginManagerDir; // plugin_manager
-	QString themesDir;        // user themes, may not exist
+	QString themesDir;        // user themes, may not exist on disk yet
 	QString installDir;       // the OBS install root, for portable layouts
 	bool portable = false;
 	QString portableReason;   // how portable mode was detected, for the log and manifest
@@ -72,6 +72,7 @@ struct MediaReference {
 	QString archiveName;  // where it lands inside the archive, unique per source path
 	bool exists = false;
 	qint64 size = 0;
+	bool isFolder = false;   // a playlist or slideshow entry that is a whole folder
 };
 
 /** Outcome of a backup run. */
@@ -150,8 +151,9 @@ int PruneBackups(const QString &folder, const QString &pattern, int keep);
  * Deliberately NOT on the shutdown path: zipping the whole config inside
  * obs_shutdown() pins the machine after OBS' window has already gone.
  * Does nothing when automatic backups are off, or when one has run today.
+ * cancelled is asked between files, so OBS closing can stop it part way.
  */
-void RunAutomaticBackupIfDue();
+void RunAutomaticBackupIfDue(const std::function<bool()> &cancelled = nullptr);
 
 } // namespace Backup
 } // namespace StreamUP

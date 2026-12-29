@@ -3,6 +3,7 @@
 #include <obs-module.h>
 #include <QFile>
 #include <QFileInfo>
+#include <QUrl>
 #include <QTextStream>
 #include <QRegularExpression>
 #include <sstream>
@@ -92,6 +93,14 @@ QString GetPlatformURL(const QString &windowsURL, const QString &macURL,
 	(void)linuxURL;
 	return generalURL;
 #endif
+}
+
+bool IsWebUrl(const QString &url)
+{
+	const QUrl parsed(url);
+	const QString scheme = parsed.scheme().toLower();
+	return parsed.isValid() && !parsed.host().isEmpty() &&
+	       (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"));
 }
 
 } // namespace StringUtils

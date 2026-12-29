@@ -320,7 +320,9 @@ bool Writer::writeCentralDirectory()
 	putU32(tail, dirStart >= kZip64Threshold ? 0xFFFFFFFF : static_cast<quint32>(dirStart));
 	putU16(tail, 0); // no archive comment
 
-	return file.write(tail) == tail.size();
+	if (file.write(tail) != tail.size())
+		return fail(QStringLiteral("Could not write central directory"));
+	return true;
 }
 
 bool Writer::close()
@@ -328,7 +330,10 @@ bool Writer::close()
 	if (!file.isOpen())
 		return true;
 
-	const bool ok = writeCentralDirectory();
+	bool ok = writeCentralDirectory();
+	// A full disk can show up only when the last buffered bytes go out.
+	if (ok && !file.flush())
+		ok = fail(QStringLiteral("Could not finish the archive: %1").arg(file.errorString()));
 	file.close();
 	return ok;
 }

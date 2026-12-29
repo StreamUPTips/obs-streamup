@@ -70,6 +70,20 @@ public:
     void ReleaseAllDocks();
 
     /**
+     * @brief Dock every captured dock back where it came from
+     *
+     * For switching Multi-Dock off while OBS runs. ReleaseAllDocks leaves the
+     * docks hidden and out of the layout, which only suits closing OBS.
+     */
+    void ReturnAllDocks();
+
+    /**
+     * @brief IDs of captured docks that OBS has since deleted, and may make again
+     */
+    QStringList GetMissingDockIds() const;
+    void ForgetMissingDock(const DockId& id);
+
+    /**
      * @brief Restore the layout from saved state
      * @param layout The layout data to restore
      */
@@ -180,6 +194,12 @@ private:
     void TakeOutWhenDropped(QDockWidget* dock);
     void applyDockFeatures(bool locked);
     void EndHold();
+
+    // The id a dock was filed under, or empty when it is not in here. Goes by
+    // the dock itself, as its name can change while it is captured.
+    DockId CapturedIdOf(const QDockWidget* dock) const;
+    bool IsCaptured(const QDockWidget* dock) const { return !CapturedIdOf(dock).isEmpty(); }
+    void RefreshDockId(QDockWidget* dock);
     void RestoreHeldLayout();
 
     QString m_multiDockId;

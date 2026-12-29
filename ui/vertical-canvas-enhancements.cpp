@@ -15,6 +15,8 @@
 #include <QPushButton>
 #include <streamup/ui/gallery-style.hpp>
 #include <QRegularExpression>
+#include <QStyle>
+#include <QVariant>
 #include <QWidget>
 #include <QTimer>
 #include <QPointer>
@@ -29,6 +31,17 @@ namespace VerticalCanvasEnhancements {
 
 // The name the theme paints. Kept in one place so the two cannot drift.
 static const char *kToolbarObjectName = "StreamUPVerticalCanvasToolbar";
+
+// The same widget once the look is taken off again. It stays in the dock, since
+// Aitum's buttons belong to it and would be deleted with it.
+static const char *kPlainRowObjectName = "StreamUPVerticalCanvasRow";
+
+// What Aitum had before we touched it, kept on the widget so it can go back.
+static const char *kOriginalMarginsProperty = "streamup_original_margins";
+static const char *kOriginalMinWidthProperty = "streamup_original_min_width";
+static const char *kOriginalSpacingProperty = "streamup_original_spacing";
+static const char *kOriginalSheetProperty = "streamup_original_sheet";
+static const char *kAppliedSheetProperty = "streamup_applied_sheet";
 
 // Aitum's dock class, matched by class name rather than by object name: the
 // object name carries a canvas id, the class does not.
@@ -157,6 +170,39 @@ static void AddSeparators(QWidget *bar, QBoxLayout *row)
 	}
 }
 
+// Changes a button's stylesheet and remembers the one Aitum gave it.
+static void ReplaceSheet(QPushButton *button, const QString &sheet)
+{
+	const QString current = button->styleSheet();
+	if (sheet == current) {
+		return;
+	}
+	// Aitum can set a new one at any time, and that is the one to go back to.
+	const QVariant applied = button->property(kAppliedSheetProperty);
+	if (!applied.isValid() || applied.toString() != current) {
+		button->setProperty(kOriginalSheetProperty, current);
+	}
+	button->setProperty(kAppliedSheetProperty, sheet);
+	button->setStyleSheet(sheet);
+}
+
+static void RememberMargins(QWidget *widget, QLayout *layout, int spacing)
+{
+	const QMargins m = layout->contentsMargins();
+	widget->setProperty(kOriginalMarginsProperty, QVariantList{m.left(), m.top(), m.right(), m.bottom()});
+	widget->setProperty(kOriginalSpacingProperty, spacing);
+}
+
+static void RestoreMargins(QWidget *widget)
+{
+	const QVariantList m = widget->property(kOriginalMarginsProperty).toList();
+	if (m.size() != 4 || !widget->layout()) {
+		return;
+	}
+	widget->layout()->setContentsMargins(m[0].toInt(), m[1].toInt(), m[2].toInt(), m[3].toInt());
+	widget->layout()->setSpacing(widget->property(kOriginalSpacingProperty).toInt());
+}
+
 // Backtrack-on holds a live QCheckBox rather than an icon, inside a 32px button.
 // The layout holding it keeps Qt's default margins, which is 9px a side, leaving
 // about 14px for a control that needs more than that, so it was being clipped
@@ -169,6 +215,8 @@ static void FixBacktrackCheckbox(QWidget *bar)
 		return;
 	}
 
+	RememberMargins(button, button->layout(), button->layout()->spacing());
+	button->setProperty(kOriginalMinWidthProperty, button->minimumWidth());
 	button->layout()->setContentsMargins(0, 0, 0, 0);
 	button->layout()->setSpacing(0);
 
@@ -186,7 +234,7 @@ static void FixBacktrackCheckbox(QWidget *bar)
 	QString sheet = button->styleSheet();
 	if (!sheet.isEmpty()) {
 		sheet.remove(widthRule);
-		button->setStyleSheet(sheet);
+		ReplaceSheet(button, sheet);
 	}
 
 	button->setMinimumWidth(StreamUP::UIStyles::S(52));
@@ -231,13 +279,10 @@ static void NormaliseButtonCorners(QWidget *bar)
 		// Our own rule from the last pass comes off too, or each refresh
 		// would add another copy and the sheet would grow for ever.
 		static const QRegularExpression ourRule(QStringLiteral(R"(QPushButton\{border-radius: \d+px;\})"));
-		const QString before = sheet;
 		sheet.remove(radiusRule);
 		sheet.remove(ourRule);
 		sheet += evenCorners;
-		if (sheet != before) {
-			button->setStyleSheet(sheet);
-		}
+		ReplaceSheet(button, sheet);
 	}
 }
 
@@ -265,13 +310,11 @@ bool ShouldHidePartnerBlocks()
 // dock actually does for you untouched. Only the widgets above the control row
 // are considered, which is where the blocks are inserted; the row itself and the
 // preview are never touched.
-static void ApplyPartnerBlockVisibility(QWidget *dock, QWidget *bar)
+static void SetPartnerBlocksVisible(QWidget *dock, QWidget *bar, bool visible)
 {
 	if (!dock || !bar) {
 		return;
 	}
-
-	const bool visible = !ShouldHidePartnerBlocks();
 
 	QBoxLayout *dockLayout = qobject_cast<QBoxLayout *>(dock->layout());
 	if (!dockLayout) {
@@ -310,6 +353,11 @@ static void ApplyPartnerBlockVisibility(QWidget *dock, QWidget *bar)
 				.toUtf8()
 				.constData());
 	}
+}
+
+static void ApplyPartnerBlockVisibility(QWidget *dock, QWidget *bar)
+{
+	SetPartnerBlocksVisible(dock, bar, !ShouldHidePartnerBlocks());
 }
 
 // The filter goes on the dock and on everything inside it: a click lands on
@@ -353,7 +401,7 @@ protected:
 		if (event->type() == QEvent::ChildAdded && m_dock) {
 			// Queued, because the child is not finished being set up at
 			// the moment this fires.
-			QTimer::singleShot(0, m_dock, [this]() { Refresh(); });
+			QTimer::singleShot(0, this, [this]() { Refresh(); });
 		}
 
 		if (event->type() == QEvent::MouseButtonPress && m_dock) {
@@ -393,11 +441,53 @@ private:
 	QPointer<QWidget> m_dock;
 };
 
+static void DressBar(QWidget *dock, QWidget *bar)
+{
+	bar->setObjectName(kToolbarObjectName);
+
+	// A stylesheet's padding does not move a layout, only the box it paints,
+	// so the gap at the ends of the row has to be set here.
+	bar->layout()->setContentsMargins(StreamUP::UIStyles::S(10), StreamUP::UIStyles::S(2),
+					  StreamUP::UIStyles::S(10), StreamUP::UIStyles::S(2));
+
+	AddSeparators(bar, qobject_cast<QBoxLayout *>(bar->layout()));
+	FixBacktrackCheckbox(bar);
+	NormaliseButtonCorners(bar);
+
+	ApplyPartnerBlockVisibility(dock, bar);
+
+	// Catches the partner block, which arrives later than this runs, and
+	// carries the shift and right click menu.
+	WatchChildren(dock, new DockWatcher(dock));
+}
+
+// The theme goes by the bar's name, so a new name needs a fresh look.
+static void RepolishRow(QWidget *bar)
+{
+	QList<QWidget *> widgets = bar->findChildren<QWidget *>();
+	widgets.prepend(bar);
+	for (QWidget *widget : widgets) {
+		widget->style()->unpolish(widget);
+		widget->style()->polish(widget);
+		widget->update();
+	}
+}
+
 // Wraps one dock's control row. Returns true if it did anything.
 static bool WrapControlRow(QWidget *dock)
 {
 	if (!dock || dock->findChild<QWidget *>(kToolbarObjectName)) {
 		return false; // already done
+	}
+
+	// Wrapped before and since switched off.
+	if (QWidget *bar = dock->findChild<QWidget *>(kPlainRowObjectName)) {
+		if (!bar->layout()) {
+			return false;
+		}
+		DressBar(dock, bar);
+		RepolishRow(bar);
+		return true;
 	}
 
 	QPushButton *marker = dock->findChild<QPushButton *>(kRowMarkerButton);
@@ -420,23 +510,12 @@ static bool WrapControlRow(QWidget *dock)
 		dockLayout->takeAt(i);
 
 		QWidget *bar = new QWidget(dock);
-		bar->setObjectName(kToolbarObjectName);
+		// Unset, a row inside another layout takes that one's spacing.
+		RememberMargins(bar, rowLayout,
+				rowLayout->spacing() < 0 ? dockLayout->spacing() : rowLayout->spacing());
 		bar->setLayout(rowLayout);
-		// A stylesheet's padding does not move a layout, only the box it paints,
-		// so the gap at the ends of the row has to be set here.
-		rowLayout->setContentsMargins(StreamUP::UIStyles::S(10), StreamUP::UIStyles::S(2),
-					      StreamUP::UIStyles::S(10), StreamUP::UIStyles::S(2));
-
 		dockLayout->insertWidget(i, bar);
-		AddSeparators(bar, qobject_cast<QBoxLayout *>(rowLayout));
-		FixBacktrackCheckbox(bar);
-		NormaliseButtonCorners(bar);
-
-		ApplyPartnerBlockVisibility(dock, bar);
-
-		// Catches the partner block, which arrives later than this runs, and
-		// carries the shift and right click menu.
-		WatchChildren(dock, new DockWatcher(dock));
+		DressBar(dock, bar);
 
 		StreamUP::DebugLogger::LogInfo("VerticalCanvas",
 			"Wrapped the Vertical Canvas control row so the theme can paint it");
@@ -492,24 +571,33 @@ void CleanupVerticalCanvasEnhancements()
 		}
 
 		QWidget *bar = dock->findChild<QWidget *>(kToolbarObjectName);
-		QBoxLayout *dockLayout = bar ? qobject_cast<QBoxLayout *>(dock->layout()) : nullptr;
-		if (!bar || !dockLayout) {
+		if (!bar || !bar->layout()) {
 			continue;
 		}
 
-		// Put the row back where the wrapper sat, then drop the wrapper.
-		const int index = dockLayout->indexOf(bar);
-		QLayout *rowLayout = bar->layout();
-		if (index < 0 || !rowLayout) {
-			continue;
+		// Put the row back to how Aitum had it. The widget round it stays:
+		// see kPlainRowObjectName.
+		qDeleteAll(bar->findChildren<QFrame *>(QString::fromUtf8(kSeparatorObjectName)));
+		RestoreMargins(bar);
+		for (QPushButton *button : bar->findChildren<QPushButton *>()) {
+			const QVariant applied = button->property(kAppliedSheetProperty);
+			if (applied.isValid() && applied.toString() == button->styleSheet()) {
+				button->setStyleSheet(button->property(kOriginalSheetProperty).toString());
+			}
+			button->setProperty(kAppliedSheetProperty, QVariant());
+			button->setProperty(kOriginalSheetProperty, QVariant());
+
+			const QVariant minWidth = button->property(kOriginalMinWidthProperty);
+			if (minWidth.isValid()) {
+				RestoreMargins(button);
+				button->setMinimumWidth(minWidth.toInt());
+				button->setProperty(kOriginalMinWidthProperty, QVariant());
+			}
 		}
+		SetPartnerBlocksVisible(dock, bar, true);
 
-		dockLayout->takeAt(index);
-		bar->setLayout(nullptr);
-		dockLayout->insertLayout(index, rowLayout);
-
-		bar->setParent(nullptr);
-		bar->deleteLater();
+		bar->setObjectName(kPlainRowObjectName);
+		RepolishRow(bar);
 	}
 }
 

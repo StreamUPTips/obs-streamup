@@ -424,37 +424,39 @@ void StreamUPDock::connectSceneSignals()
 	// Disconnect from previous scene first
 	disconnectSceneSignals();
 
-	obs_source_t *current_scene = obs_frontend_get_current_scene();
-	if (current_scene) {
-		signal_handler_t *scene_handler = obs_source_get_signal_handler(current_scene);
-		if (scene_handler) {
-			signal_handler_connect(scene_handler, "item_add", StreamUPDock::onSceneItemAdded, this);
-			signal_handler_connect(scene_handler, "item_remove", StreamUPDock::onSceneItemRemoved, this);
-			signal_handler_connect(scene_handler, "item_locked", StreamUPDock::onItemLockChanged, this);
-			signal_handler_connect(scene_handler, "item_select", StreamUPDock::onItemSelectionChanged, this);
-			signal_handler_connect(scene_handler, "item_deselect", StreamUPDock::onItemSelectionChanged, this);
-			signal_handler_connect(scene_handler, "item_visible", StreamUPDock::onItemVisibilityChanged, this);
-		}
-		// Store the connected scene (addref for our stored reference)
-		m_connectedScene = current_scene; // already has a ref from obs_frontend_get_current_scene
+	m_connectedScene = obs_frontend_get_current_scene(); // comes with a reference
+	hookScene(m_connectedScene, true);
+
+	// In Studio Mode the Sources list, and so the selection, is the preview's.
+	m_selectionScene = StreamUP::SourceManager::GetSelectionScene();
+	if (m_selectionScene == m_connectedScene) {
+		obs_source_release(m_selectionScene);
+		m_selectionScene = nullptr;
 	}
+	hookScene(m_selectionScene, true);
 }
 
 void StreamUPDock::disconnectSceneSignals()
 {
-	if (m_connectedScene) {
-		signal_handler_t *scene_handler = obs_source_get_signal_handler(m_connectedScene);
-		if (scene_handler) {
-			signal_handler_disconnect(scene_handler, "item_add", StreamUPDock::onSceneItemAdded, this);
-			signal_handler_disconnect(scene_handler, "item_remove", StreamUPDock::onSceneItemRemoved, this);
-			signal_handler_disconnect(scene_handler, "item_locked", StreamUPDock::onItemLockChanged, this);
-			signal_handler_disconnect(scene_handler, "item_select", StreamUPDock::onItemSelectionChanged, this);
-			signal_handler_disconnect(scene_handler, "item_deselect", StreamUPDock::onItemSelectionChanged, this);
-			signal_handler_disconnect(scene_handler, "item_visible", StreamUPDock::onItemVisibilityChanged, this);
-		}
-		obs_source_release(m_connectedScene);
-		m_connectedScene = nullptr;
+	for (obs_source_t **scene : {&m_connectedScene, &m_selectionScene}) {
+		hookScene(*scene, false);
+		obs_source_release(*scene);
+		*scene = nullptr;
 	}
+}
+
+void StreamUPDock::hookScene(obs_source_t *scene, bool connect)
+{
+	signal_handler_t *handler = scene ? obs_source_get_signal_handler(scene) : nullptr;
+	if (!handler)
+		return;
+	const auto apply = connect ? signal_handler_connect : signal_handler_disconnect;
+	apply(handler, "item_add", StreamUPDock::onSceneItemAdded, this);
+	apply(handler, "item_remove", StreamUPDock::onSceneItemRemoved, this);
+	apply(handler, "item_locked", StreamUPDock::onItemLockChanged, this);
+	apply(handler, "item_select", StreamUPDock::onItemSelectionChanged, this);
+	apply(handler, "item_deselect", StreamUPDock::onItemSelectionChanged, this);
+	apply(handler, "item_visible", StreamUPDock::onItemVisibilityChanged, this);
 }
 
 void StreamUPDock::onFrontendEvent(enum obs_frontend_event event, void *private_data)
@@ -492,7 +494,8 @@ void StreamUPDock::onFrontendEvent(enum obs_frontend_event event, void *private_
 			dock->queueButtonIcons();
 		}, Qt::QueuedConnection);
 	}
-	else if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED) {
+	else if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED || event == OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED ||
+		 event == OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED || event == OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED) {
 		if (dock->m_sceneCollectionChanging)
 			return;
 		QMetaObject::invokeMethod(dock, [dock]() {
