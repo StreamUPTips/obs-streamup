@@ -257,13 +257,12 @@ struct Headline {
 
 static const Headline kPictures[] = {
 	{"placeholder", "placeholder", "WhatsNew.Placeholder.Name", "WhatsNew.Placeholder.Line", nullptr},
-	{"plugin-buttons", "toolbar", "WhatsNew.PluginButtons.Name", "WhatsNew.PluginButtons.Line", nullptr},
-	{"font-picker", "adjust", "WhatsNew.FontPicker.Name", "WhatsNew.FontPicker.Line", nullptr},
 	{"sound-bands", "mixer-dock", "WhatsNew.SoundBands.Name", "WhatsNew.SoundBands.Line", nullptr},
+	{"multidock", "multidock", "WhatsNew.MultiDock.Name", "WhatsNew.MultiDock.Line", nullptr},
+	{"plugin-buttons", "toolbar", "WhatsNew.PluginButtons.Name", "WhatsNew.PluginButtons.Line", nullptr},
 };
 static const Headline kRows[] = {
 	{"slim-mixer", nullptr, "WhatsNew.SlimMixer.Name", "WhatsNew.SlimMixer.Line", "settings"},
-	{"presets", nullptr, "WhatsNew.Presets.Name", "WhatsNew.Presets.Line", "sparkles"},
 	{"safe-delete", nullptr, "WhatsNew.SafeDelete.Name", "WhatsNew.SafeDelete.Line", "package"},
 };
 

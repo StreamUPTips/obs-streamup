@@ -3,70 +3,64 @@
 ---
 
 ## v3.1.0 (unreleased)
-**Patch Focus:** The Placeholder source, your StreamUP plugins on the toolbar, and a proper font picker
+**Patch Focus:** The Placeholder source, Sound Bands in the mixer, and docks you can drag in and out of a MultiDock
 
 ### New Features
-- **Placeholder.** A source you can turn into any other: a picture, a video, a camera, a web page, or something already in OBS. Its name, size, position and filters stay the same.
-- **Swap Placeholders From Streamer.bot.** `SetPlaceholder` changes what one shows, and `GetPlaceholder` tells you what's in it.
-- **Sound Bands.** Pick the range each source should sit in. The StreamUP Mixer marks it on the meter and shows an arrow when a source is too loud or too quiet. Right-click a source, or use Sound Bands in Options.
-- **Your Plugins On The Toolbar.** Add buttons for Hotkey Display, Chapter Marker Manager and Source Explorer, if you have them. Each one's arrow has its quick actions.
-- **A Proper Font Picker.** Adjust now shows every font in its own face, with size, bold and italic in the same window.
+- **Placeholder.** A new source you can turn into a picture, a video, a camera, a web page, or something already in OBS. Swap what's in it whenever you like and it keeps its name, size, position and filters. Streamer.bot can swap it for you too, with `SetPlaceholder`.
+- **Sound Bands In The StreamUP Mixer.** Set how loud each source should be. The mixer marks that range on the meter, and an arrow shows when a source is too loud or too quiet. Right-click a source in the mixer to set it.
+- **Drag Docks In And Out Of A MultiDock.** Drag a dock over a MultiDock and pick a box: put it inside, or make it a tab next to it. To take one out, drag it by its title.
+- **Toolbar Buttons For 3 StreamUP Plugins.** If you use our Hotkey Display, Chapter Marker Manager or Source Explorer plugins, you can add a button for each one to the StreamUP Toolbar. It doesn't work with other OBS plugins.
+- **Install Products On Mac And Linux.** Install a Product is in the StreamUP menu there now. Some products need Streamer.bot, which is made for Windows, and StreamUP tells you before it installs one.
 
 ### Improvements
-- **Presets Keep Your Logo.** A product's own presets change the colours and leave your logo, text and font alone.
-- **Slimmer Horizontal Mixer.** Each channel is now two slim lines.
-- **Tidier Mixer Tabs.** The mixer's tabs are now rounded and line up with your channels.
-- **Clearer WebSocket Buttons.** Each StreamUP request now says what it does when you pick it for a toolbar button.
-- **Less Work In The Background.** Changing scenes and locking everything now do much less work.
-- **Adding Lots Of Scenes.** Installing something with lots of scenes no longer freezes OBS for as long.
-- **Quicker Plugin Checks.** Checking your plugins now takes about half the time.
-- **Plugins Folder Button.** When a plugin is missing or out of date, one click opens the folder it goes in.
-- **Enter In The Scene Organiser.** You can now stop Enter sending a scene live.
-- **Installing Products On Mac And Linux.** Install a Product, Check Product Requirements and Browse Products are in the menu there too. If a product needs Streamer.bot, StreamUP tells you before installing it.
-- **Taking A Dock Out Of A MultiDock.** Drag it out by its title, press its pop-out button, right-click it, or use the new minus button and pick it. It floats next to the MultiDock, ready to put where you like.
-- **Dragging A Dock Into A MultiDock.** Drag a dock over a MultiDock and two boxes show up. Drop it on one to put it inside, or on the other to make it a tab next to the MultiDock.
+- **A Tidier StreamUP Mixer.** Horizontal channels are slimmer, the tabs line up with your channels, and you can make the dock less than half as wide as before.
+- **Size, Bold And Italic.** When you adjust a product's font, its size, bold and italic are in the font picker too.
+- **Switching Presets.** Picking a product's preset no longer leaves colours behind from the last one. Your own logo, text and font stay as they are.
+- **Less Waiting.** Changing scenes, locking all your sources and installing products with lots of scenes put less strain on OBS. Checking for plugin updates takes about half the time.
+- **Enter In The Scene Organiser.** There's a new setting to stop the Enter key sending the selected scene live.
+- **Missing Plugins.** When a plugin is missing or out of date, a button opens the folder it goes in.
+- **WebSocket Buttons On The Toolbar.** When you make a button that runs a StreamUP request, the list tells you what each request does.
 
 ### Bug Fixes
 - **Deleting A Scene.** It could crash OBS a moment later if another plugin was still using that scene.
-- **Windows At Startup.** Welcome could open every time OBS started, until you opened Tools and tweaks.
-- **Replay Buffer Button.** In Advanced output mode, the toolbar button went missing each time OBS started (#57).
-- **Pause Button.** In Advanced output mode, the toolbar button could go missing while you recorded.
-- **Renaming In Studio Mode.** Pressing Enter to finish renaming a scene could send it live.
-- **MultiDock Sizes.** Docks inside a MultiDock come back the size you left them.
-- **Docks In A Closed MultiDock.** Opening one now opens its MultiDock too. Before, OBS said it was open and nothing showed.
-- **Media In Backups.** The Media tab in Restore now lists the files in your backup.
-- **Folders In Custom Tabs.** They keep their colour and icon.
-- **Adjustment Layer Icon.** It shows its own icon again on OBS 32.2 and newer.
-- **Toolbar Icon Picker.** Its tabs no longer overlap.
-- **Mixer Layout.** This tweak now leaves horizontal mixers alone.
-- **Narrow Mixer.** The StreamUP Mixer can now be made less than half as wide as before.
-- **Advanced Audio Button.** The mixer's cog could turn black when you resized the dock, so you couldn't see it on a dark theme.
-- **The Mixer On OBS 31.** Buttons and menus showed code names like `Basic.AudioMixer.Options`, and the monitoring and layout buttons were blank. They all show properly now.
-- **Refreshing Cameras Over WebSocket.** `RefreshAllVideoCaptureDevices` turned your cameras off and never turned them back on.
-- **WebSocket Commands.** The window now lists grouping, showing and hiding the sources you have selected, and checking whether sources are locked.
-- **Adjustment Layer.** Hide Originals could show sources you'd hidden yourself. It now only puts back what it hid, and hidden media keeps playing.
-- **Studio Mode.** Clicking a scene in Favourites, Recent or your own tabs now only previews it, and double-clicking sends it live, the same as the Scenes tab. Duplicating a scene no longer puts the copy live.
-- **Tools In Studio Mode.** The selected source tools and hotkeys now work on the scene you're previewing.
-- **Deleting A Folder.** It could freeze or crash OBS. The scenes inside are always kept.
-- **Folder Names.** A name made only of spaces could crash OBS.
-- **Hidden Scenes.** They no longer carry over into another scene collection.
-- **Collection Names.** A collection with `?`, `:` or `/` in its name now keeps its folders and tabs.
-- **A Locked Scene Organiser.** The keyboard can't rename or delete while it's locked.
-- **Hotkeys.** F13 to F24, the number pad, punctuation and Shift with a number all work. Before, they could wipe the hotkey you had.
-- **Restore.** If a file couldn't be put back, every later close of OBS could write the old backup over your newer scenes. It now tries once more, then tells you.
-- **Restore And Close OBS.** The button now closes OBS, as it says.
-- **Closing OBS On A Mac.** Lots of StreamUP pop-up messages with the screen locked could leave OBS stuck as it closed.
-- **First Launch On Mac And Linux.** StreamUP's windows use your theme's colours straight away, not after a restart.
-- **Themes In A Restore.** Restoring on a new computer now brings your themes too.
-- **What Backups Save.** They now include masks, LUTs, image slideshows and VLC playlists, and leave out your WebSocket password unless you choose to include logins.
-- **Settings Kept Safe.** If OBS closes part way through a save, StreamUP goes back to your last good settings instead of starting again.
-- **Changing Theme.** Leaving the StreamUP theme could remove the buttons in Aitum's docks.
-- **Turning Multi-Dock Off.** Its docks go back to OBS instead of disappearing.
-- **Toolbar Edits.** They're saved if OBS closes before you press Done.
-- **Installing A Damaged File.** StreamUP now tells you it couldn't install it, instead of saying Installed.
-- **Plugins Window.** Checking again no longer opens a second window.
-- **Icon Picker.** Icons that didn't exist no longer show as blanks.
-- **Help Links.** The Documentation buttons open docs.streamup.tips.
+- **Deleting A Folder.** Deleting a Scene Organiser folder could freeze or crash OBS. The scenes inside are always kept.
+- **Renaming A Scene.** In Studio Mode, pressing Enter to finish renaming a scene could send it live.
+- **Clicking A Scene.** In Studio Mode, clicking a scene in Favourites, Recent or your own tabs sent it live. It previews it now, and a double-click sends it live.
+- **Duplicating A Scene.** In Studio Mode, duplicating a scene put the copy live.
+- **Source Tools.** In Studio Mode, the tools and hotkeys for selected sources now work on the scene you're previewing.
+- **Hidden Scenes.** Scenes you'd hidden in one scene collection could be hidden in another one too.
+- **Folders In Your Own Tabs.** Scene Organiser folders lost their colour and icon in tabs you'd made.
+- **Scene Collection Names.** A scene collection with `?`, `:` or `/` in its name lost its folders and tabs.
+- **Folder Names.** Naming a folder with only spaces could crash OBS.
+- **Locking The Scene Organiser.** You could still rename and delete with the keyboard while it was locked.
+- **Replay Buffer And Pause Buttons.** They could go missing from the StreamUP Toolbar if you use Advanced output mode.
+- **Toolbar Changes.** They were lost if OBS closed before you pressed Done.
+- **Picking An Icon.** The tabs overlapped, and some icons showed as blanks.
+- **StreamUP Hotkeys.** F13 to F24, the number pad, punctuation, and Shift with a number didn't work, and could wipe the hotkey you had.
+- **Refreshing Cameras From Streamer.bot.** The `RefreshAllVideoCaptureDevices` request turned your cameras off and never turned them back on.
+- **WebSocket Commands.** Some StreamUP requests were missing from the list.
+- **Restoring A Backup.** If one file couldn't be put back, StreamUP could write the old backup over your newer scenes each time OBS closed.
+- **Restore And Close OBS.** The button didn't close OBS.
+- **Your Themes.** Restoring on a new computer brings your OBS themes with it.
+- **What Gets Saved.** Backups now include masks, LUTs, image slideshows and VLC playlists. Your WebSocket password is left out unless you choose to include logins.
+- **The Media Tab.** It said there was nothing there. It lists the files in your backup now.
+- **Losing Your Settings.** If OBS closed part way through a save, StreamUP could start again with no settings. It goes back to your last good ones now.
+- **The Mixer On OBS 31.** Some buttons were blank and others showed code instead of their names.
+- **Advanced Audio Button.** It could turn black when you resized the StreamUP Mixer, so you couldn't see it.
+- **Horizontal Mixers.** The Mixer Layout tweak changed them when it shouldn't.
+- **MultiDock Sizes.** The docks inside a MultiDock went back to their old sizes each time OBS started.
+- **Opening A Dock.** If a dock was inside a closed MultiDock, OBS said it was open but you couldn't see it. The MultiDock opens too now.
+- **Turning MultiDock Off.** The docks inside disappeared. They go back to OBS now.
+- **Aitum Docks.** Switching away from the StreamUP theme could remove their buttons.
+- **Hide Originals.** It could show sources you'd hidden yourself.
+- **Its Icon.** It had the wrong icon on OBS 32.2 and newer.
+- **The Welcome Window.** It could open every time you started OBS.
+- **Damaged Product Files.** StreamUP said the product was installed when it wasn't.
+- **Checking Plugins Again.** It opened a second window.
+- **Help Buttons.** They open docs.streamup.tips now.
+- **Cut Off Messages On A Mac.** StreamUP's messages only showed their first line.
+- **Closing OBS On A Mac.** OBS could get stuck closing if lots of StreamUP messages had popped up while the screen was locked.
+- **Theme Colours.** The first time you opened OBS, StreamUP's windows had the wrong colours.
 
 ---
 

@@ -1,6 +1,6 @@
 # Shortcuts to the other StreamUP plugins
 
-The toolbar editor has a **Your plugins** group. It reads one table in
+The toolbar editor has a **StreamUP plugins** group. It reads one table in
 `ui/plugin-shortcuts.cpp`.
 
 | Shortcut | Click | How it is run |
