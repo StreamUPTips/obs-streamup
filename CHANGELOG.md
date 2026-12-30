@@ -40,6 +40,7 @@
 - **Refreshing Cameras From Streamer.bot.** The `RefreshAllVideoCaptureDevices` request turned your cameras off and never turned them back on.
 - **WebSocket Commands.** Some StreamUP requests were missing from the list.
 - **Restoring A Backup.** If one file couldn't be put back, StreamUP could write the old backup over your newer scenes each time OBS closed.
+- **Restoring An Old Safety Backup.** Picking your oldest one could delete it before it was restored.
 - **Restore And Close OBS.** The button didn't close OBS.
 - **Your Themes.** Restoring on a new computer brings your OBS themes with it.
 - **What Gets Saved.** Backups now include masks, LUTs, image slideshows and VLC playlists. Your WebSocket password is left out unless you choose to include logins.

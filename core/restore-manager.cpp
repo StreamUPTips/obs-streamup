@@ -488,14 +488,6 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 	StreamUP::DebugLogger::LogInfoFormat("Restore", "Safety backup written to %s",
 					     safetyPath.toUtf8().constData());
 
-	// Safety backups accumulate one per restore and are never cleaned up by
-	// anything else, so they follow the same retention rule as automatic
-	// backups rather than growing without limit.
-	const int keep = StreamUP::SettingsManager::GetCurrentSettings().backupKeepCount;
-	const int pruned = Backup::PruneBackups(safetyDir, QStringLiteral("before-restore-*.zip"), keep);
-	if (pruned > 0)
-		StreamUP::DebugLogger::LogInfoFormat("Restore", "Pruned %d old safety backups", pruned);
-
 	// Extract everything to staging. Nothing live is touched by this.
 	const QString staging = stagingRoot();
 	removeDirectory(staging);
@@ -730,6 +722,17 @@ bool Stage(const QString &archivePath, QString *error, QString *safetyBackupPath
 	if (!writeJson(journalPath(), journal))
 		return stageError(QStringLiteral("Could not write the restore journal"));
 	s_stagedThisSession = true;
+
+	// Safety backups accumulate one per restore and are never cleaned up by
+	// anything else, so they follow the same retention rule as automatic
+	// backups rather than growing without limit. Only once the restore is
+	// staged, and never the archive being restored: picking the oldest safety
+	// backup used to delete it before it had been read.
+	const int keep = StreamUP::SettingsManager::GetCurrentSettings().backupKeepCount;
+	const int pruned =
+		Backup::PruneBackups(safetyDir, QStringLiteral("before-restore-*.zip"), keep, archivePath);
+	if (pruned > 0)
+		StreamUP::DebugLogger::LogInfoFormat("Restore", "Pruned %d old safety backups", pruned);
 
 	StreamUP::DebugLogger::LogInfoFormat("Restore", "Staged %d files%s (%d scene collections had media paths rewritten)",
 					     staged, selection.everything() ? "" : " [partial restore]", rewritten);

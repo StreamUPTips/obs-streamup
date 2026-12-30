@@ -139,9 +139,10 @@ QString ResolveBackupFolder();
 /**
  * Keep only the newest `keep` files matching a pattern, deleting the rest.
  * Used for automatic backups and for the safety backups a restore leaves
- * behind, both of which otherwise grow forever.
+ * behind, both of which otherwise grow forever. `protect` is never deleted,
+ * however old it is.
  */
-int PruneBackups(const QString &folder, const QString &pattern, int keep);
+int PruneBackups(const QString &folder, const QString &pattern, int keep, const QString &protect = QString());
 
 /**
  * Write an automatic backup if one is due.

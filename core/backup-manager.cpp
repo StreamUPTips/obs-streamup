@@ -828,7 +828,7 @@ QString ResolveBackupFolder()
 	return configured.isEmpty() ? DefaultBackupFolder() : cleanDir(configured);
 }
 
-int PruneBackups(const QString &folder, const QString &pattern, int keep)
+int PruneBackups(const QString &folder, const QString &pattern, int keep, const QString &protect)
 {
 	if (keep <= 0 || folder.isEmpty())
 		return 0;
@@ -839,8 +839,11 @@ int PruneBackups(const QString &folder, const QString &pattern, int keep)
 
 	// Newest first, so everything past `keep` is the old end of the list.
 	const QFileInfoList files = dir.entryInfoList({pattern}, QDir::Files, QDir::Time);
+	const QFileInfo protectedFile(protect);
 	int removed = 0;
 	for (int i = keep; i < files.size(); ++i) {
+		if (!protect.isEmpty() && files[i] == protectedFile)
+			continue;
 		if (QFile::remove(files[i].absoluteFilePath())) {
 			removed++;
 			StreamUP::DebugLogger::LogInfoFormat("Backup", "Pruned old backup %s",
