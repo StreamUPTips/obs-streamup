@@ -311,8 +311,8 @@ static QWidget *FailedRowsCard(const std::vector<std::string> &failed_modules)
 }
 
 // Where this OBS loads plugins from, worked out from where it loaded StreamUP.
-// Builds for OBS 30 to 32 hold obs-plugins and data folders that go over the OBS
-// folder itself, so that layout opens the folder above obs-plugins.
+// Windows builds for OBS 30 to 32 hold obs-plugins and data folders that go over the
+// OBS folder itself, so that layout opens the folder above obs-plugins.
 static QString PluginsFolder()
 {
 	const char *binary = obs_get_module_binary_path(obs_current_module());
@@ -320,8 +320,14 @@ static QString PluginsFolder()
 		return QString();
 	const QString path = QDir::cleanPath(QFileInfo(QString::fromUtf8(binary)).absoluteFilePath());
 	const int old = path.lastIndexOf(QStringLiteral("/obs-plugins/"), -1, Qt::CaseInsensitive);
-	if (old >= 0)
+	if (old >= 0) {
+#ifdef _WIN32
 		return path.left(old);
+#else
+		// Linux puts only the plugin files here, straight into obs-plugins.
+		return path.left(old + int(qstrlen("/obs-plugins")));
+#endif
+	}
 	const int home = path.lastIndexOf(QStringLiteral("/plugins/"), -1, Qt::CaseInsensitive);
 	return home >= 0 ? path.left(home + 8) : QString();
 }
