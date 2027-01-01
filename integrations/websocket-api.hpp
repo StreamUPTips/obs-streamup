@@ -32,6 +32,15 @@ void WebsocketRequestVersion(obs_data_t *request_data, obs_data_t *response_data
  */
 void WebsocketRequestCheckPlugins(obs_data_t *request_data, obs_data_t *response_data, void *private_data);
 
+/**
+ * The same check for older products (check_plugins), which stop when it fails:
+ * out of date plugins alone do not count as a failure
+ * @param request_data Request data from WebSocket
+ * @param response_data Response data to populate
+ * @param private_data Private data (unused)
+ */
+void WebsocketRequestCheckPluginsForProduct(obs_data_t *request_data, obs_data_t *response_data, void *private_data);
+
 //-------------------SOURCE MANAGEMENT-------------------
 /**
  * Lock/unlock all sources in all scenes

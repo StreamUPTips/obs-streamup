@@ -775,7 +775,7 @@ static void RegisterWebsocketRequests()
 	RegisterGated("toggleLockAllSources", StreamUP::WebSocketAPI::WebsocketRequestLockAllSources, nullptr);
 	RegisterGated("getBitrate", StreamUP::WebSocketAPI::WebsocketRequestBitrate, nullptr);
 	RegisterGated("version", StreamUP::WebSocketAPI::WebsocketRequestVersion, nullptr);
-	RegisterGated("check_plugins", StreamUP::WebSocketAPI::WebsocketRequestCheckPlugins, nullptr);
+	RegisterGated("check_plugins", StreamUP::WebSocketAPI::WebsocketRequestCheckPluginsForProduct, nullptr);
 	RegisterGated("refresh_audio_monitoring", StreamUP::WebSocketAPI::WebsocketRequestRefreshAudioMonitoring, nullptr);
 	RegisterGated("refresh_browser_sources", StreamUP::WebSocketAPI::WebsocketRequestRefreshBrowserSources, nullptr);
 	RegisterGated("vlcGetCurrentFile", StreamUP::WebSocketAPI::WebsocketRequestVLCGetCurrentFile, nullptr);

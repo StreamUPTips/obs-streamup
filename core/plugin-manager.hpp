@@ -45,6 +45,7 @@ struct PluginRow {
 	std::string websiteUrl;
 	bool linksFitThisObs = false; // the download is a build for this OBS
 	int needsObs = 0;             // the listed build needs this OBS major or newer
+	std::string loadedFile;       // outdated rows: the copy OBS loaded, if known
 };
 
 // A row for a plugin in the StreamUP plugin list, with its links and version.
@@ -75,16 +76,20 @@ void InitialiseRequiredModules();
 /**
  * Check if all required OBS plugins are installed and up to date (without showing UI)
  * @param isLoadStreamUpFile Whether this check is for loading a .StreamUP file
+ * @param onlyOutdated Optional. Set to true when the check failed and out of date
+ *        plugins are the only reason: nothing is missing or switched off
  * @return bool True if all required plugins are present and up to date
  */
-bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile = false);
+bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile = false, bool *onlyOutdated = nullptr);
 
 /**
  * Check if all required OBS plugins are installed and up to date
  * @param isLoadStreamUpFile Whether this check is for loading a .StreamUP file
+ * @param onlyOutdated Optional. Set to true when the check failed and out of date
+ *        plugins are the only reason: nothing is missing or switched off
  * @return bool True if all required plugins are present and up to date
  */
-bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile = false);
+bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile = false, bool *onlyOutdated = nullptr);
 
 //-------------------UTILITY FUNCTIONS-------------------
 /**

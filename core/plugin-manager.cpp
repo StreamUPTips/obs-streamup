@@ -83,9 +83,12 @@ void RevealFileInFileManager(const QString &filePath)
 {
 #if defined(_WIN32)
 	// explorer /select,"C:\path\to\module.dll" — highlights the file.
-	QStringList args{QStringLiteral("/select,") +
-			 QDir::toNativeSeparators(filePath)};
-	if (QProcess::startDetached(QStringLiteral("explorer.exe"), args))
+	// Only the path is quoted: Explorer ignores "/select,C:\a b.dll" quoted
+	// whole, which is what a normal argument list makes of a path with spaces.
+	QProcess explorer;
+	explorer.setProgram(QStringLiteral("explorer.exe"));
+	explorer.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(filePath)));
+	if (explorer.startDetached())
 		return;
 #elif defined(__APPLE__)
 	QStringList args{QStringLiteral("-R"), filePath};
@@ -148,6 +151,18 @@ static bool IsObsOlderThan33()
 	return (obs_get_version() >> 24) < 33;
 }
 
+// The file OBS loaded a plugin from. With copies in two plugin folders, this is
+// the one that counts, and the one to replace or remove.
+static std::string LoadedModuleFile(const std::string &moduleName)
+{
+	obs_module_t *module = moduleName.empty() ? nullptr : obs_get_module(moduleName.c_str());
+	const char *binary = module ? obs_get_module_binary_path(module) : nullptr;
+	if (!binary)
+		return std::string();
+	const QFileInfo file(QString::fromUtf8(binary));
+	return file.exists() ? QDir::cleanPath(file.absoluteFilePath()).toStdString() : std::string();
+}
+
 PluginRow RowForListedPlugin(const std::string &name, const std::string &installedVersion)
 {
 	PluginRow row;
@@ -162,6 +177,8 @@ PluginRow RowForListedPlugin(const std::string &name, const std::string &install
 	row.websiteUrl = info.generalURL;
 	row.linksFitThisObs = info.linksFitThisObs;
 	row.needsObs = info.needsObs;
+	if (!installedVersion.empty())
+		row.loadedFile = LoadedModuleFile(info.moduleName);
 	row.downloadUrl = StringUtils::GetPlatformURL(QString::fromStdString(info.windowsURL),
 						      QString::fromStdString(info.macURL),
 						      QString::fromStdString(info.linuxURL),
@@ -217,6 +234,15 @@ static QWidget *PluginRowsCard(const std::vector<PluginRow> &rows, bool outdated
 		QList<QWidget *> trailing;
 		if (pill)
 			trailing << pill;
+		// The copy OBS is using now: the update has to replace this one.
+		if (outdated && !r.loadedFile.empty()) {
+			const QString file = QString::fromStdString(r.loadedFile);
+			auto *show = new su::PillButton(obs_module_text("Plugin.Button.Folder"), "neutral");
+			show->setToolTip(QDir::toNativeSeparators(file));
+			show->setAccessibleName(QString(obs_module_text("Plugin.Button.FolderAccessible")).arg(name));
+			QObject::connect(show, &QPushButton::clicked, [file]() { RevealFileInFileManager(file); });
+			trailing << show;
+		}
 		trailing << get;
 		list->addRow(name, detail, trailing);
 	}
@@ -694,8 +720,10 @@ void InitialiseRequiredModules()
 	}
 }
 
-bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile)
+bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile, bool *onlyOutdated)
 {
+	if (onlyOutdated)
+		*onlyOutdated = false;
 	UNUSED_PARAMETER(isLoadStreamUpFile);
 	const auto& requiredPlugins = StreamUP::GetRequiredPlugins();
 	if (requiredPlugins.empty()) {
@@ -744,11 +772,16 @@ bool CheckrequiredOBSPluginsWithoutUI(bool isLoadStreamUpFile)
 		ResolveDisabledRequiredPlugins(FindDisabledModules(log), missing_modules,
 					       version_mismatch_modules);
 
+	if (onlyOutdated)
+		*onlyOutdated = !version_mismatch_modules.empty() && missing_modules.empty() && disabled_plugins.empty();
+
 	return missing_modules.empty() && version_mismatch_modules.empty() && disabled_plugins.empty();
 }
 
-bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile)
+bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile, bool *onlyOutdated)
 {
+	if (onlyOutdated)
+		*onlyOutdated = false;
 	const auto& requiredPlugins = StreamUP::GetRequiredPlugins();
 	if (requiredPlugins.empty()) {
 		ErrorDialog(obs_module_text("Plugin.Error.LoadIssue"));
@@ -798,6 +831,8 @@ bool CheckrequiredOBSPlugins(bool isLoadStreamUpFile)
 	bool hasUpdates = !version_mismatch_modules.empty();
 	bool hasMissingPlugins = !missing_modules.empty();
 	bool hasDisabledPlugins = !disabled_plugins.empty();
+	if (onlyOutdated)
+		*onlyOutdated = hasUpdates && !hasMissingPlugins && !hasDisabledPlugins;
 
 	if (hasUpdates || hasMissingPlugins || hasDisabledPlugins) {
 		std::vector<std::string> empty_failed_modules;

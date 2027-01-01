@@ -13,7 +13,7 @@
 - **Switching Presets** Picking a product's preset no longer leaves colours behind from the last one. Your own logo, text and font stay as they are.
 - **Less Waiting** Changing scenes, locking all your sources and installing products with lots of scenes put less strain on OBS. Checking for plugin updates takes about half the time.
 - **Enter In The Scene Organiser** There's a new setting to stop the Enter key sending the selected scene live.
-- **Missing Plugins** When a plugin is missing or out of date, a button opens the folder it goes in.
+- **Missing Plugins** When a plugin is missing or out of date, a button opens the folder it goes in. Out of date ones have a Show file button too, so you can find the copy OBS is using.
 - **WebSocket Buttons On The Toolbar** When you make a button that runs a StreamUP request, the list tells you what each request does.
 
 ## Bug Fixes
@@ -51,6 +51,7 @@
 - **Hide Originals** It could show sources you'd hidden yourself.
 - **Its Icon** It had the wrong icon on OBS 32.2 and newer.
 - **The Welcome Window** It could open every time you started OBS.
+- **Products And Old Plugins** Some StreamUP products wouldn't run if any plugin on our list was out of date, even one they don't use. They tell you about it and carry on now.
 - **Damaged Product Files** StreamUP said the product was installed when it wasn't.
 - **Checking Plugins Again** It opened a second window.
 - **Help Buttons** They open docs.streamup.tips now.

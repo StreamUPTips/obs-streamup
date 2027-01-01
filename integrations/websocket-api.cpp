@@ -148,11 +148,8 @@ void WebsocketRequestVersion(obs_data_t *request_data, obs_data_t *response_data
 }
 
 //-------------------PLUGIN MANAGEMENT-------------------
-void WebsocketRequestCheckPlugins(obs_data_t *request_data, obs_data_t *response_data, void *private_data)
+static bool CheckPluginsForRequest(bool *onlyOutdated)
 {
-	UNUSED_PARAMETER(request_data);
-	UNUSED_PARAMETER(private_data);
-	
 	bool pluginsUpToDate;
 	
 	// Check if OBS is currently recording or streaming
@@ -161,15 +158,36 @@ void WebsocketRequestCheckPlugins(obs_data_t *request_data, obs_data_t *response
 	
 	if (isRecording || isStreaming) {
 		// Don't show UI when recording/streaming, just check silently
-		pluginsUpToDate = StreamUP::PluginManager::CheckrequiredOBSPluginsWithoutUI(true);
+		pluginsUpToDate = StreamUP::PluginManager::CheckrequiredOBSPluginsWithoutUI(true, onlyOutdated);
 		StreamUP::DebugLogger::LogDebugFormat("WebSocket", "Plugin Check", "Plugin check via WebSocket completed without UI (recording: %s, streaming: %s)", 
 			isRecording ? "active" : "inactive", isStreaming ? "active" : "inactive");
 	} else {
 		// Show UI normally when not recording/streaming
-		pluginsUpToDate = StreamUP::PluginManager::CheckrequiredOBSPlugins(true);
+		pluginsUpToDate = StreamUP::PluginManager::CheckrequiredOBSPlugins(true, onlyOutdated);
 	}
 	
-	obs_data_set_bool(response_data, "success", pluginsUpToDate);
+	return pluginsUpToDate;
+}
+
+void WebsocketRequestCheckPlugins(obs_data_t *request_data, obs_data_t *response_data, void *private_data)
+{
+	UNUSED_PARAMETER(request_data);
+	UNUSED_PARAMETER(private_data);
+	obs_data_set_bool(response_data, "success", CheckPluginsForRequest(nullptr));
+}
+
+// check_plugins: what older StreamUP products ask before they will run. They stop
+// when "success" is false, and the list covers every plugin any product uses, so
+// one old plugin stopped products that never touch it. Out of date plugins still
+// get the window, and only missing or switched off ones stop a product.
+void WebsocketRequestCheckPluginsForProduct(obs_data_t *request_data, obs_data_t *response_data, void *private_data)
+{
+	UNUSED_PARAMETER(request_data);
+	UNUSED_PARAMETER(private_data);
+	bool onlyOutdated = false;
+	const bool upToDate = CheckPluginsForRequest(&onlyOutdated);
+	obs_data_set_bool(response_data, "success", upToDate || onlyOutdated);
+	obs_data_set_bool(response_data, "upToDate", upToDate);
 }
 
 //-------------------SOURCE MANAGEMENT-------------------
