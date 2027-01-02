@@ -157,7 +157,7 @@ void ShowMissingFontsDialog(const std::vector<FontInfo>& missingFonts,
  * Used by Font URL Manager to display and edit font URLs
  */
 struct TextSourceFontInfo {
-	obs_source_t *source;       // The source reference (not addref'd - valid only during dialog lifetime)
+	std::string sourceUuid;     // Not a reference: one held by an open window stops OBS clearing the scene collection
 	std::string sourceName;     // Display name of the source
 	std::string fontFace;       // Font family name
 	std::string currentUrl;     // Existing URL (may be empty)

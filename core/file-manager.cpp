@@ -345,8 +345,7 @@ std::vector<TextSourceFontInfo> ScanCurrentSceneForTextSources()
 		// Use unversioned ID to handle text_gdiplus_v3, etc.
 		if (id && (strcmp(id, "text_gdiplus") == 0 || strcmp(id, "text_ft2_source") == 0)) {
 			TextSourceFontInfo info;
-			info.source = source;
-			obs_source_get_ref(source);  // addref so pointer stays valid beyond enumeration
+			info.sourceUuid = obs_source_get_uuid(source);
 			info.sourceName = obs_source_get_name(source);
 
 			obs_data_t *settings = obs_source_get_settings(source);
@@ -431,18 +430,6 @@ void ShowFontUrlManagerDialog()
 		// Scan current scene for text sources
 		std::vector<TextSourceFontInfo> textSources = ScanCurrentSceneForTextSources();
 
-		// Release addref'd source pointers when dialog is destroyed
-		auto *textSourcesCopy = new std::vector<TextSourceFontInfo>(textSources);
-		QObject::connect(dialog, &QDialog::destroyed, [textSourcesCopy]() {
-			for (auto &info : *textSourcesCopy) {
-				if (info.source) {
-					obs_source_release(info.source);
-					info.source = nullptr;
-				}
-			}
-			delete textSourcesCopy;
-		});
-
 		if (textSources.empty()) {
 			// No text sources found - show message
 			QLabel *emptyLabel = new QLabel(obs_module_text("FontUrlManager.Status.NoTextSources"));
@@ -466,11 +453,11 @@ void ShowFontUrlManagerDialog()
 
 			int row = 0;
 			for (const auto& info : textSources) {
-				// Source Name (read-only) - also store source pointer in UserRole
+				// Source Name (read-only) - also store the source's UUID in UserRole
 				QTableWidgetItem* sourceItem = new QTableWidgetItem(
 					QString::fromStdString(info.sourceName));
 				sourceItem->setFlags(sourceItem->flags() & ~Qt::ItemIsEditable);
-				sourceItem->setData(Qt::UserRole, QVariant::fromValue(static_cast<void*>(info.source)));
+				sourceItem->setData(Qt::UserRole, QString::fromStdString(info.sourceUuid));
 				table->setItem(row, 0, sourceItem);
 
 				// Font Name (read-only)
@@ -518,11 +505,13 @@ void ShowFontUrlManagerDialog()
 						QTableWidgetItem *sourceItem = table->item(row, 0);
 						QTableWidgetItem *urlItem = table->item(row, 2);
 						if (sourceItem && urlItem) {
-							obs_source_t* source = static_cast<obs_source_t*>(
-								sourceItem->data(Qt::UserRole).value<void*>());
+							// Gone if it was deleted or the scene collection changed
+							obs_source_t* source = obs_get_source_by_uuid(
+								sourceItem->data(Qt::UserRole).toString().toUtf8().constData());
 							if (source) {
 								QString url = urlItem->text().trimmed();
 								SetFontUrlOnSource(source, url.toStdString());
+								obs_source_release(source);
 							}
 						}
 					}
